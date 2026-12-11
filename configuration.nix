@@ -141,6 +141,10 @@
   # Enable nix-ld so unpatched binaries (e.g. VS Code Remote-SSH server, Mason LSPs) work on NixOS.
   programs.nix-ld.enable = true;
 
+  # Secrets management via sops-nix (decrypts using the host's SSH Ed25519 key).
+  sops.age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
+  # sops.defaultSopsFile = ./secrets/secrets.yaml;
+
   # Open ports in the firewall.
   # networking.firewall.allowedTCPPorts = [ ... ];
   # networking.firewall.allowedUDPPorts = [ ... ];

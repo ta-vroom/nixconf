@@ -32,6 +32,11 @@
     ouch
     bat
 
+    # Secrets
+    sops
+    age
+    ssh-to-age
+
     # Hardware, disk & ZFS diagnostics
     smartmontools
     nvme-cli

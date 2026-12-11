@@ -18,6 +18,53 @@ let
     )
   );
 
+  unitEntryType = lib.types.either lib.types.str unitAttrType;
+
+  quadletTypes = {
+    containers = "container";
+    networks = "network";
+    volumes = "volume";
+    pods = "pod";
+    kube = "kube";
+    images = "image";
+    builds = "build";
+  };
+
+  mkUnitOption =
+    ext:
+    lib.mkOption {
+      type = lib.types.attrsOf unitEntryType;
+      default = { };
+      description = "Quadlet .${ext} units keyed by base name (without .${ext}), as either raw INI strings or Nix attrsets.";
+    };
+
+  ensurePrimarySection =
+    ext: unit:
+    if builtins.isString unit || (unit ? ${ext}) then
+      unit
+    else
+      { ${ext} = { }; } // unit;
+
+  normalizeSecrets =
+    secrets:
+    if builtins.isList secrets then
+      lib.genAttrs secrets (_: { })
+    else
+      secrets;
+
+  collectUnits =
+    svc:
+    let
+      typedUnits = lib.concatMapAttrs (
+        attr: ext:
+        lib.mapAttrs' (
+          unitName: unit:
+          lib.nameValuePair "${unitName}.${ext}" (ensurePrimarySection ext unit)
+        ) svc.${attr}
+      ) quadletTypes;
+    in
+    typedUnits // svc.extraFiles;
+
   keyOverrides = {
     userNs = "UserNS";
     ip = "IP";
@@ -72,8 +119,8 @@ let
       rawDir = pkgs.linkFarm "quadlet-${name}-raw" (
         lib.mapAttrsToList (unitName: unit: {
           name = unitName;
-          path = pkgs.writeText "${name}-${unitName}" (renderUnit unit);
-        }) svc.units
+          path = pkgs.writeText "${name}-${lib.replaceStrings [ "/" ] [ "-" ] unitName}" (renderUnit unit);
+        }) (collectUnits svc)
       );
     in
     if !svc.validate then
@@ -132,10 +179,26 @@ in
               description = "Extra supplementary groups for the service user.";
             };
 
-            units = lib.mkOption {
-              type = lib.types.attrsOf (lib.types.either lib.types.str unitAttrType);
+            containers = mkUnitOption "container";
+            networks = mkUnitOption "network";
+            volumes = mkUnitOption "volume";
+            pods = mkUnitOption "pod";
+            kube = mkUnitOption "kube";
+            images = mkUnitOption "image";
+            builds = mkUnitOption "build";
+
+            extraFiles = lib.mkOption {
+              type = lib.types.attrsOf unitEntryType;
               default = { };
-              description = "Quadlet unit files keyed by filename, as either raw INI strings or Nix attrsets.";
+              description = "Additional Quadlet files or drop-ins (e.g. 'foo.container.d/override.conf') keyed by relative path.";
+            };
+
+            sopsSecrets = lib.mkOption {
+              type = lib.types.either (lib.types.listOf lib.types.str) (
+                lib.types.attrsOf (lib.types.attrsOf lib.types.anything)
+              );
+              default = [ ];
+              description = "sops-nix secrets owned by this service user (mode 0400), as a list of secret names or an attrset of per-secret overrides.";
             };
 
             validate = lib.mkOption {
@@ -179,7 +242,22 @@ in
       lib.nameValuePair "containers/systemd/users/${toString svc.uid}" {
         source = mkQuadletDir name svc;
       }
-    ) (lib.filterAttrs (_: svc: svc.units != { }) enabledServices);
+    ) (lib.filterAttrs (_: svc: collectUnits svc != { }) enabledServices);
+
+    sops.secrets = lib.mkMerge (
+      lib.mapAttrsToList (
+        name: svc:
+        lib.mapAttrs (
+          _: secretCfg:
+          {
+            owner = name;
+            group = name;
+            mode = "0400";
+          }
+          // secretCfg
+        ) (normalizeSecrets svc.sopsSecrets)
+      ) enabledServices
+    );
 
     # Rootless Podman auto-update and weekly cleanup timers for lingering users.
     systemd.user.timers."podman-auto-update" = {
