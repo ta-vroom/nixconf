@@ -45,13 +45,6 @@ let
     else
       { ${ext} = { }; } // unit;
 
-  normalizeSecrets =
-    secrets:
-    if builtins.isList secrets then
-      lib.genAttrs secrets (_: { })
-    else
-      secrets;
-
   collectUnits =
     svc:
     let
@@ -193,12 +186,10 @@ in
               description = "Additional Quadlet files or drop-ins (e.g. 'foo.container.d/override.conf') keyed by relative path.";
             };
 
-            sopsSecrets = lib.mkOption {
-              type = lib.types.either (lib.types.listOf lib.types.str) (
-                lib.types.attrsOf (lib.types.attrsOf lib.types.anything)
-              );
-              default = [ ];
-              description = "sops-nix secrets owned by this service user (mode 0400), as a list of secret names or an attrset of per-secret overrides.";
+            secrets = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+              default = { };
+              description = "sops-nix secrets owned by this service user (mode 0400), keyed by secret name.";
             };
 
             validate = lib.mkOption {
@@ -255,7 +246,7 @@ in
             mode = "0400";
           }
           // secretCfg
-        ) (normalizeSecrets svc.sopsSecrets)
+        ) svc.secrets
       ) enabledServices
     );
 

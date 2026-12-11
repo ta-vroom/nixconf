@@ -1,5 +1,7 @@
-{ ... }:
-
+{ config, lib, ... }:
+let
+  secrets = lib.mapAttrs (_: s: s.path) config.sops.secrets;
+in
 {
   # Rootless Podman services, each isolated under its own nologin system user.
   # Replace or remove `example-svc` when adding your real services.
@@ -7,7 +9,7 @@
     uid = 2000;
 
     # Declare sops-nix secrets owned by `example-svc` (mode 0400):
-    # sopsSecrets = [ "example_env" ];
+    # secrets.example_env = { };
 
     volumes.data = { };
 
@@ -20,8 +22,7 @@
         autoUpdate = "registry";
         publishPort = [ "127.0.0.1:8080:80" ];
         userNs = "auto";
-        # Add `config` to args above if referencing sops secret paths:
-        # environmentFile = config.sops.secrets.example_env.path;
+        # environmentFile = secrets.example_env;
         volume = [
           "data.volume:/data"
           # Immutable config from the Nix store (add `pkgs` to args above):
