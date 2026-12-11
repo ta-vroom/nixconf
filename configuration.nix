@@ -2,20 +2,28 @@
 # your system. Help is available in the configuration.nix(5) man page, on
 # https://search.nixos.org/options and in the NixOS manual (`nixos-help`).
 
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
-  imports =
-    [ # Include the results of the hardware scan.
-      ./hardware-configuration.nix
-      ./modules/packages.nix
-      ./modules/users.nix
-      ./modules/rootless-quadlet.nix
-      ./modules/service-users.nix
-    ];
+  imports = [
+    # Include the results of the hardware scan.
+    ./hardware-configuration.nix
+    ./modules/packages.nix
+    ./modules/users.nix
+    ./modules/rootless-quadlet.nix
+    ./modules/service-users.nix
+  ];
 
   # Enable flakes and the modern nix CLI.
-  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  nix.settings.experimental-features = [
+    "nix-command"
+    "flakes"
+  ];
 
   # Automatically clean old generations and hardlink-optimise the Nix store.
   programs.nh = {
@@ -47,6 +55,19 @@
   services.zfs.trim.enable = true;
   # boot.zfs.extraPools = [ "tank" ]; # Uncomment to auto-import additional pools at boot
 
+  # Swap file on XFS root (inside LUKS) with zswap compressed in-RAM cache.
+  swapDevices = [
+    {
+      device = "/var/lib/swapfile";
+      size = 8 * 1024; # 8 GiB (in MiB)
+    }
+  ];
+  boot.kernelParams = [
+    "zswap.enabled=1"
+    "zswap.compressor=zstd"
+    "zswap.shrinker_enabled=1"
+  ];
+
   networking.hostName = "nixos"; # Define your hostname.
   networking.hostId = "5b62f278"; # Required by ZFS (derived from /etc/machine-id)
 
@@ -71,9 +92,6 @@
 
   # Enable the X11 windowing system.
   # services.xserver.enable = true;
-
-
-  
 
   # Configure keymap in X11
   # services.xserver.xkb.layout = "us";
@@ -151,4 +169,3 @@
   system.stateVersion = "26.05"; # Did you read the comment?
 
 }
-
