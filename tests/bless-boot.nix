@@ -44,7 +44,6 @@ let
       };
       requiredUserUnits = {
         demo = {
-          user = "demo";
           unit = "demo-app.service";
         };
         disabled = {
@@ -162,7 +161,6 @@ in
             requiredUnits = [ "demo-sys.service" ];
             checks.ok.script = "true";
             requiredUserUnits.demo = {
-              user = "demo";
               unit = "demo-app.service";
             };
           };

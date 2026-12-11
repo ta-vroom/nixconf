@@ -88,37 +88,41 @@ in
 
     requiredUserUnits = lib.mkOption {
       type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            enable = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Whether to enable this user-unit boot-blessing check.";
-            };
+        lib.types.submodule (
+          { name, ... }:
+          {
+            options = {
+              enable = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to enable this user-unit boot-blessing check.";
+              };
 
-            user = lib.mkOption {
-              type = lib.types.str;
-              description = "Name of the lingering user running the target user systemd unit.";
-            };
+              user = lib.mkOption {
+                type = lib.types.str;
+                default = name;
+                description = "Name of the lingering user running the target user systemd unit (defaults to the attribute name).";
+              };
 
-            unit = lib.mkOption {
-              type = lib.types.str;
-              description = "Name of the user systemd unit (e.g. 'example.service') that must become active.";
-            };
+              unit = lib.mkOption {
+                type = lib.types.str;
+                description = "Name of the user systemd unit (e.g. 'example.service') that must become active.";
+              };
 
-            timeoutSec = lib.mkOption {
-              type = timeoutType;
-              default = 60;
-              description = "TimeoutStartSec for waiting on the user unit to become active.";
-            };
+              timeoutSec = lib.mkOption {
+                type = timeoutType;
+                default = 60;
+                description = "TimeoutStartSec for waiting on the user unit to become active.";
+              };
 
-            rebootOnFailure = lib.mkOption {
-              type = lib.types.bool;
-              default = cfg.rebootOnFailure;
-              description = "Whether failure or timeout triggers FailureAction=reboot.";
+              rebootOnFailure = lib.mkOption {
+                type = lib.types.bool;
+                default = cfg.rebootOnFailure;
+                description = "Whether failure or timeout triggers FailureAction=reboot.";
+              };
             };
-          };
-        }
+          }
+        )
       );
       default = { };
       description = "Lingering user systemd units (such as rootless Quadlet services) that must become active before boot-complete.target.";
