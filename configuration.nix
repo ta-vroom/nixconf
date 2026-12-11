@@ -23,17 +23,24 @@
     tries = 3;
   };
 
-  # Use latest kernel.
-  boot.kernelPackages = pkgs.linuxPackages_latest;
+  # Use the default LTS kernel (compatible with ZFS).
+  boot.kernelPackages = pkgs.linuxPackages;
+
+  # Enable ZFS support and maintenance services.
+  boot.supportedFilesystems = [ "zfs" ];
+  services.zfs.autoScrub.enable = true;
+  services.zfs.trim.enable = true;
+  # boot.zfs.extraPools = [ "tank" ]; # Uncomment to auto-import additional pools at boot
 
   networking.hostName = "nixos"; # Define your hostname.
+  networking.hostId = "5b62f278"; # Required by ZFS (derived from /etc/machine-id)
 
   # Use systemd-networkd and systemd-resolved for networking.
   networking.useNetworkd = true;
   services.resolved.enable = true;
 
   # Set your time zone.
-  # time.timeZone = "Europe/Amsterdam";
+  time.timeZone = "America/New_York";
 
   # Configure network proxy if necessary
   # networking.proxy.default = "http://user:password@proxy:port/";
