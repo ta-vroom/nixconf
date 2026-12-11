@@ -202,10 +202,55 @@
   # Enable the OpenSSH daemon.
   services.openssh.enable = true;
 
-  # Customize the TTY login banner (/etc/issue).
+  # Customize the TTY login banner (/etc/issue) and dynamic status (/run/issue.d).
   services.getty = {
-    greetingLine = ''<<< \n (\m) - \l | \4 >>>'';
-    helpLine = "";
+    greetingLine = ''\e[2J\e[H\n (\m) - \l'';
+    helpLine = lib.mkForce "";
+  };
+
+  systemd.services.tty-issue-status = {
+    description = "Update TTY login banner status in /run/issue.d";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "boot-complete.target"
+      "systemd-bless-boot.service"
+    ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      ips="$(${pkgs.iproute2}/bin/ip -4 -o addr show scope global 2>/dev/null | ${pkgs.gawk}/bin/awk '{
+        iface = $2
+        sub(/\/.*/, "", $4)
+        printf "%s%s (%s)", (n++ ? ", " : ""), $4, iface
+      }')"
+      if [ -z "$ips" ]; then
+        ips="none"
+      fi
+
+      if ! ${pkgs.systemd}/bin/systemctl is-active --quiet boot-complete.target || ${pkgs.systemd}/bin/systemctl is-failed --quiet systemd-bless-boot.service; then
+        failed="$(${pkgs.systemd}/bin/systemctl --failed --plain --no-legend 'bless-boot-*' 'systemd-bless-boot.service' 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.coreutils}/bin/paste -sd ',' -)"
+        if [ -n "$failed" ]; then
+          boot_status="UNBLESSED (failed: $failed)"
+        else
+          boot_status="UNBLESSED (boot-complete.target inactive)"
+        fi
+      elif ${pkgs.systemd}/bin/journalctl -b -1 -u 'bless-boot-*' -u systemd-bless-boot.service -p err --no-pager -q 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q .; then
+        boot_status="Blessed (previous boot failed)"
+      else
+        boot_status="Blessed"
+      fi
+
+      ${pkgs.coreutils}/bin/mkdir -p /run/issue.d
+      tmp="/run/issue.d/.10-status.issue.tmp"
+      {
+        printf 'IP:   %s\n' "$ips"
+        printf 'Boot: %s\n\n' "$boot_status"
+      } > "$tmp"
+      ${pkgs.coreutils}/bin/mv -f "$tmp" /run/issue.d/10-status.issue
+
+      ${pkgs.util-linux}/bin/agetty --reload || true
+    '';
   };
 
   # Enable nix-ld so unpatched binaries (e.g. VS Code Remote-SSH server, Mason LSPs) work on NixOS.
