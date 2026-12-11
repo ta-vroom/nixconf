@@ -56,6 +56,10 @@ in
 
   programs.fish = {
     enable = true;
+    functions = {
+      rebuild = "nh os switch $argv -- --quiet";
+      rebuild-boot = "nh os boot $argv -- --quiet";
+    };
     interactiveShellInit = ''
       set -g fish_greeting ""
       if status is-login
