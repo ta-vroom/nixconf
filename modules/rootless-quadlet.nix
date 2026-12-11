@@ -6,13 +6,73 @@ let
   enabledList = lib.attrValues enabledServices;
   enabledUids = map (svc: svc.uid) enabledList;
 
+  unitValueType = lib.types.oneOf [
+    lib.types.str
+    lib.types.int
+    lib.types.bool
+  ];
+
+  unitAttrType = lib.types.attrsOf (
+    lib.types.attrsOf (
+      lib.types.either unitValueType (lib.types.listOf unitValueType)
+    )
+  );
+
+  keyOverrides = {
+    userNs = "UserNS";
+    ip = "IP";
+    ip6 = "IP6";
+    ipv6 = "IPv6";
+    dns = "DNS";
+    dnsOption = "DNSOption";
+    dnsSearch = "DNSSearch";
+    uidMap = "UIDMap";
+    gidMap = "GIDMap";
+    subUidMap = "SubUIDMap";
+    subGidMap = "SubGIDMap";
+    hostname = "HostName";
+  };
+
+  toPascal =
+    s:
+    if s == "" then
+      ""
+    else if keyOverrides ? ${s} then
+      keyOverrides.${s}
+    else
+      lib.toUpper (builtins.substring 0 1 s)
+      + builtins.substring 1 (builtins.stringLength s - 1) s;
+
+  renderValue = v: if builtins.isBool v then lib.boolToString v else toString v;
+
+  renderEntry =
+    key: val:
+    let
+      values = if builtins.isList val then val else [ val ];
+    in
+    map (v: "${toPascal key}=${renderValue v}") values;
+
+  renderSection =
+    section: entries:
+    let
+      lines = lib.concatLists (lib.mapAttrsToList renderEntry entries);
+    in
+    lib.concatStringsSep "\n" ([ "[${toPascal section}]" ] ++ lines);
+
+  renderUnit =
+    unit:
+    if builtins.isString unit then
+      unit
+    else
+      (lib.concatStringsSep "\n\n" (lib.mapAttrsToList renderSection unit)) + "\n";
+
   mkQuadletDir =
     name: svc:
     let
       rawDir = pkgs.linkFarm "quadlet-${name}-raw" (
-        lib.mapAttrsToList (unitName: text: {
+        lib.mapAttrsToList (unitName: unit: {
           name = unitName;
-          path = pkgs.writeText "${name}-${unitName}" text;
+          path = pkgs.writeText "${name}-${unitName}" (renderUnit unit);
         }) svc.units
       );
     in
@@ -73,9 +133,9 @@ in
             };
 
             units = lib.mkOption {
-              type = lib.types.attrsOf lib.types.str;
+              type = lib.types.attrsOf (lib.types.either lib.types.str unitAttrType);
               default = { };
-              description = "Quadlet unit files keyed by filename (e.g. \"example.container\", \"app.network\").";
+              description = "Quadlet unit files keyed by filename, as either raw INI strings or Nix attrsets.";
             };
 
             validate = lib.mkOption {
@@ -120,5 +180,32 @@ in
         source = mkQuadletDir name svc;
       }
     ) (lib.filterAttrs (_: svc: svc.units != { }) enabledServices);
+
+    # Rootless Podman auto-update and weekly cleanup timers for lingering users.
+    systemd.user.timers."podman-auto-update" = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "daily";
+        RandomizedDelaySec = "900";
+        Persistent = true;
+      };
+    };
+
+    systemd.user.services."podman-prune" = {
+      description = "Prune unused rootless Podman data";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe pkgs.podman} system prune --force";
+      };
+    };
+
+    systemd.user.timers."podman-prune" = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "weekly";
+        RandomizedDelaySec = "1800";
+        Persistent = true;
+      };
+    };
   };
 }
