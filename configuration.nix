@@ -138,6 +138,9 @@
   # Enable the OpenSSH daemon.
   services.openssh.enable = true;
 
+  # Enable nix-ld so unpatched binaries (e.g. VS Code Remote-SSH server, Mason LSPs) work on NixOS.
+  programs.nix-ld.enable = true;
+
   # Open ports in the firewall.
   # networking.firewall.allowedTCPPorts = [ ... ];
   # networking.firewall.allowedUDPPorts = [ ... ];
