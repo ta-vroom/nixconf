@@ -75,7 +75,64 @@
 
   # Use systemd-networkd and systemd-resolved for networking.
   networking.useNetworkd = true;
+  networking.useDHCP = false;
   services.resolved.enable = true;
+
+  systemd.network.links = {
+    "10-lan0" = {
+      matchConfig.PermanentMACAddress = "3c:ec:ef:29:1f:68";
+      linkConfig.Name = "lan0";
+    };
+    "10-lan1" = {
+      matchConfig.PermanentMACAddress = "3c:ec:ef:29:1f:69";
+      linkConfig.Name = "lan1";
+    };
+  };
+
+  systemd.network.networks = {
+    "10-lan0" = {
+      matchConfig.MACAddress = "3c:ec:ef:29:1f:68";
+      address = [ "10.0.0.10/24" ];
+      dns = [ "10.0.0.1" ];
+      routes = [
+        {
+          routeConfig = {
+            Gateway = "10.0.0.1";
+            Metric = 100;
+          };
+        }
+      ];
+      networkConfig = {
+        DHCP = "no";
+        IPv6AcceptRA = true;
+      };
+      linkConfig.RequiredForOnline = "routable";
+    };
+
+    "10-lan1" = {
+      matchConfig.MACAddress = "3c:ec:ef:29:1f:69";
+      address = [ "10.0.0.11/24" ];
+      dns = [ "10.0.0.1" ];
+      routes = [
+        {
+          routeConfig = {
+            Gateway = "10.0.0.1";
+            Metric = 200;
+          };
+        }
+      ];
+      networkConfig = {
+        DHCP = "no";
+        IPv6AcceptRA = true;
+      };
+      linkConfig.RequiredForOnline = "no";
+    };
+  };
+
+  boot.kernel.sysctl = {
+    "net.ipv4.conf.all.arp_ignore" = 1;
+    "net.ipv4.conf.all.arp_announce" = 2;
+  };
 
   # Set your time zone.
   time.timeZone = "America/New_York";
