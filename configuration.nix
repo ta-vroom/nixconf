@@ -138,6 +138,12 @@
         "--filter=until=168h"
       ];
     };
+
+    # Opt in normal users for per-user rootless Podman auto-update / auto-prune:
+    # rootlessUsers.tristan = {
+    #   autoUpdate.enable = true;
+    #   autoPrune.enable = true;
+    # };
   };
 
   # Enable SMART disk health monitoring.

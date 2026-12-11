@@ -37,6 +37,9 @@ in
         autoUpdate = "registry";
         publishPort = [ "127.0.0.1:8080:80" ];
         userNs = "auto";
+        # environment = {
+        #   TZ = "America/New_York";
+        # };
         # environmentFile = secrets.example_env;
         volume = [
           "data.volume:/data"

@@ -26,11 +26,54 @@ let
   defaultSys = evalWith { };
 
   configuredSys = evalWith {
+    users.groups.alice.gid = 1000;
+    users.users.alice = {
+      isNormalUser = true;
+      uid = 1000;
+      group = "alice";
+    };
+
+    users.users.bob = {
+      isNormalUser = true;
+    };
+
+    virtualisation.podman.rootlessUsers = {
+      alice.enable = true;
+      bob = {
+        autoUpdate.dates = "hourly";
+        autoPrune.volumes = true;
+      };
+    };
+
     services.rootlessQuadlets = {
       svc-default = {
         uid = 2000;
         validate = false;
         containers.app = { };
+        containers.typed = {
+          unit.description = "Typed container";
+          container = {
+            image = "docker.io/library/alpine:latest";
+            autoUpdate = "registry";
+            environment = {
+              FOO = "bar";
+              PORT = 8080;
+            };
+            label = {
+              app = "demo";
+            };
+            extraConfig = {
+              StopTimeout = 10;
+            };
+          };
+          service.restart = "always";
+          install.wantedBy = "default.target";
+          rawConfig = "# custom raw line";
+        };
+        containers.raw = ''
+          [Container]
+          Image=docker.io/library/alpine:latest
+        '';
       };
 
       svc-custom = {
@@ -93,6 +136,22 @@ let
         validate = false;
       };
     };
+  };
+
+  invalidEnumSys = evalWith {
+    services.rootlessQuadlets.bad = {
+      validate = false;
+      containers.app.container.autoUpdate = "bogus";
+    };
+  };
+
+  unknownRootlessUserSys = evalWith {
+    virtualisation.podman.rootlessUsers.nobody.enable = true;
+  };
+
+  overlapRootlessUserSys = evalWith {
+    services.rootlessQuadlets.svc.uid = 2000;
+    virtualisation.podman.rootlessUsers.svc.enable = true;
   };
 
   defaultServices = defaultSys.config.systemd.services;
@@ -234,6 +293,48 @@ let
         a: !a.assertion && lib.hasPrefix "services.rootlessQuadlets:" a.message
       ) autoUidCollisionSys.config.assertions;
     }
+    {
+      name = "typed-and-raw-container-eval";
+      ok =
+        configuredSys.config.services.rootlessQuadlets.svc-default.containers.typed.container.autoUpdate
+        == "registry"
+        && builtins.isString configuredSys.config.services.rootlessQuadlets.svc-default.containers.raw;
+    }
+    {
+      name = "invalid-quadlet-enum-rejected";
+      ok =
+        !(builtins.tryEval invalidEnumSys.config.services.rootlessQuadlets.bad.containers.app.container.autoUpdate)
+        .success;
+    }
+    {
+      name = "rootless-users-configured";
+      ok =
+        cfgUsers.alice.linger == true
+        && cfgUsers.bob.linger == true
+        && (cfgServices ? podman-user-auto-update-alice)
+        && (cfgTimers ? podman-user-auto-update-alice)
+        && (cfgServices ? podman-user-auto-prune-alice)
+        && (cfgTimers ? podman-user-auto-prune-alice)
+        && builtins.elem "user@1000.service" cfgServices.podman-user-auto-update-alice.requires
+        && builtins.elem "user@1000.service" cfgServices.podman-user-auto-update-alice.after
+        && (cfgServices ? podman-user-auto-update-bob)
+        && cfgServices.podman-user-auto-update-bob.requires == [ ]
+        && builtins.elem "systemd-logind.service" cfgServices.podman-user-auto-update-bob.after
+        && cfgTimers.podman-user-auto-update-bob.timerConfig.OnCalendar == "hourly"
+        && lib.hasInfix "--volumes" cfgServices.podman-user-auto-prune-bob.script;
+    }
+    {
+      name = "unknown-rootless-user-fails-assertion";
+      ok = builtins.any (
+        a: !a.assertion && lib.hasPrefix "virtualisation.podman.rootlessUsers." a.message
+      ) unknownRootlessUserSys.config.assertions;
+    }
+    {
+      name = "overlap-rootless-user-fails-assertion";
+      ok = builtins.any (
+        a: !a.assertion && lib.hasPrefix "virtualisation.podman.rootlessUsers." a.message
+      ) overlapRootlessUserSys.config.assertions;
+    }
   ];
 
   failedAssertions = map (a: a.name) (builtins.filter (a: !a.ok) assertions);
@@ -269,10 +370,43 @@ in
             linger = true;
           };
 
+          users.groups.bob.gid = 1001;
+          users.users.bob = {
+            isNormalUser = true;
+            uid = 1001;
+            group = "bob";
+          };
+
+          virtualisation.podman.rootlessUsers.bob.enable = true;
+
           services.rootlessQuadlets = {
             svc-a = {
               uid = 2000;
               volumes.data = { };
+              containers.typed = {
+                unit.description = "Typed container";
+                container = {
+                  image = "docker.io/library/alpine:latest";
+                  autoUpdate = "registry";
+                  environment = {
+                    FOO = "bar";
+                    PORT = 8080;
+                  };
+                  label = {
+                    app = "demo";
+                  };
+                  extraConfig = {
+                    StopTimeout = 10;
+                  };
+                };
+                service.restart = "always";
+                install.wantedBy = "default.target";
+                rawConfig = "# custom raw line";
+              };
+              containers.raw = ''
+                [Container]
+                Image=docker.io/library/alpine:latest
+              '';
             };
 
             svc-b = {
@@ -289,6 +423,17 @@ in
       machine.wait_for_unit("user@2000.service")
       machine.wait_for_unit("user@2001.service")
       machine.wait_for_unit("user@1000.service")
+      machine.wait_for_unit("user@1001.service")
+
+      machine.succeed("grep -q '^Environment=FOO=bar$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^Environment=PORT=8080$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^Label=app=demo$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^AutoUpdate=registry$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^StopTimeout=10$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^Restart=always$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^WantedBy=default.target$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("grep -q '^# custom raw line$' /etc/containers/systemd/users/2000/typed.container")
+      machine.succeed("test -f /etc/containers/systemd/users/2000/raw.container")
 
       machine.succeed("systemctl is-active quadlet-auto-update-svc-a.timer")
       machine.succeed("systemctl is-active quadlet-auto-prune-svc-a.timer")
@@ -298,6 +443,12 @@ in
 
       machine.fail("systemctl --user --machine=alice@.host is-active podman-auto-update.timer")
       machine.fail("systemctl --user --machine=alice@.host is-active podman-prune.timer")
+      machine.fail("systemctl cat podman-user-auto-update-alice.timer")
+
+      machine.succeed("systemctl is-active podman-user-auto-update-bob.timer")
+      machine.succeed("systemctl is-active podman-user-auto-prune-bob.timer")
+      machine.succeed("systemctl start podman-user-auto-update-bob.service")
+      machine.succeed("systemctl start podman-user-auto-prune-bob.service")
 
       machine.succeed("systemctl start quadlet-auto-update-svc-a.service")
       machine.succeed("systemctl start quadlet-auto-prune-svc-a.service")

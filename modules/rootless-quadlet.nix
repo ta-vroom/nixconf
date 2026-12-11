@@ -35,69 +35,44 @@ let
 
   unitValueType = lib.types.oneOf [
     lib.types.str
+    lib.types.path
     lib.types.int
     lib.types.bool
   ];
 
-  unitAttrType = lib.types.attrsOf (
-    lib.types.attrsOf (
-      lib.types.either unitValueType (lib.types.listOf unitValueType)
-    )
+  strOrPath = lib.types.either lib.types.str lib.types.path;
+
+  oneOrList = t: lib.types.coercedTo t (x: [ x ]) (lib.types.listOf t);
+
+  extraConfigType = lib.types.attrsOf (
+    lib.types.either unitValueType (lib.types.listOf unitValueType)
   );
 
+  kvType = lib.types.either (lib.types.listOf lib.types.str) (lib.types.attrsOf unitValueType);
+
+  unitAttrType = lib.types.attrsOf extraConfigType;
+
   unitEntryType = lib.types.either lib.types.str unitAttrType;
-
-  quadletTypes = {
-    containers = "container";
-    networks = "network";
-    volumes = "volume";
-    pods = "pod";
-    kube = "kube";
-    images = "image";
-    builds = "build";
-  };
-
-  mkUnitOption =
-    ext:
-    lib.mkOption {
-      type = lib.types.attrsOf unitEntryType;
-      default = { };
-      description = "Quadlet .${ext} units keyed by base name (without .${ext}), as either raw INI strings or Nix attrsets.";
-    };
-
-  ensurePrimarySection =
-    ext: unit:
-    if builtins.isString unit || (unit ? ${ext}) then
-      unit
-    else
-      { ${ext} = { }; } // unit;
-
-  collectUnits =
-    svc:
-    let
-      typedUnits = lib.concatMapAttrs (
-        attr: ext:
-        lib.mapAttrs' (
-          unitName: unit:
-          lib.nameValuePair "${unitName}.${ext}" (ensurePrimarySection ext unit)
-        ) svc.${attr}
-      ) quadletTypes;
-    in
-    typedUnits // svc.extraFiles;
 
   keyOverrides = {
     userNs = "UserNS";
     ip = "IP";
     ip6 = "IP6";
     ipv6 = "IPv6";
+    ipRange = "IPRange";
     dns = "DNS";
     dnsOption = "DNSOption";
     dnsSearch = "DNSSearch";
+    disableDNS = "DisableDNS";
+    ipamDriver = "IPAMDriver";
     uidMap = "UIDMap";
     gidMap = "GIDMap";
     subUidMap = "SubUIDMap";
     subGidMap = "SubGIDMap";
     hostname = "HostName";
+    os = "OS";
+    tlsVerify = "TLSVerify";
+    forceRM = "ForceRM";
   };
 
   toPascal =
@@ -110,36 +85,429 @@ let
       lib.toUpper (builtins.substring 0 1 s)
       + builtins.substring 1 (builtins.stringLength s - 1) s;
 
+  mkOpt =
+    type: default: description:
+    lib.mkOption {
+      inherit type default description;
+    };
+
+  mkNullStr = description: mkOpt (lib.types.nullOr strOrPath) null description;
+  mkNullBool = description: mkOpt (lib.types.nullOr lib.types.bool) null description;
+  mkNullInt = description: mkOpt (lib.types.nullOr lib.types.int) null description;
+  mkNullScalar =
+    description:
+    mkOpt (lib.types.nullOr (lib.types.either lib.types.int lib.types.str)) null description;
+  mkList = description: mkOpt (oneOrList lib.types.str) [ ] description;
+  mkPathList = description: mkOpt (oneOrList strOrPath) [ ] description;
+  mkKv = description: mkOpt kvType { } description;
+  mkExtraConfig =
+    section:
+    mkOpt extraConfigType { } "Additional raw key=value entries for the [${toPascal section}] section.";
+
+  unitSectionOptions = {
+    description = mkNullStr "Human-readable description of the unit.";
+    documentation = mkList "Documentation URIs for the unit.";
+    after = mkList "Units that must start before this unit.";
+    before = mkList "Units that must start after this unit.";
+    wants = mkList "Weakly required units.";
+    requires = mkList "Strongly required units.";
+    bindsTo = mkList "Units this unit is bound to.";
+    partOf = mkList "Units whose stop/restart propagates to this unit.";
+    conflicts = mkList "Units that conflict with this unit.";
+    conditionPathExists = mkNullStr "Check that a path exists before starting.";
+    extraConfig = mkExtraConfig "unit";
+  };
+
+  serviceSectionOptions = {
+    restart = mkOpt (lib.types.nullOr (
+      lib.types.enum [
+        "no"
+        "on-success"
+        "on-failure"
+        "on-abnormal"
+        "on-watchdog"
+        "on-abort"
+        "always"
+      ]
+    )) null "When the systemd service should restart.";
+    restartSec = mkNullScalar "Time to sleep before restarting the service.";
+    timeoutStartSec = mkNullScalar "Maximum time to wait for service startup.";
+    timeoutStopSec = mkNullScalar "Maximum time to wait for service stop.";
+    execStartPre = mkList "Commands executed before starting the service.";
+    execStartPost = mkList "Commands executed after starting the service.";
+    execStopPost = mkList "Commands executed after stopping the service.";
+    extraConfig = mkExtraConfig "service";
+  };
+
+  installSectionOptions = {
+    wantedBy = mkList "Units/targets that want this unit (e.g. default.target).";
+    requiredBy = mkList "Units/targets that require this unit.";
+    alias = mkList "Additional names for this unit.";
+    extraConfig = mkExtraConfig "install";
+  };
+
+  quadletSectionOptions = {
+    defaultDependencies = mkNullBool "Whether Quadlet adds default network-online dependencies.";
+    extraConfig = mkExtraConfig "quadlet";
+  };
+
+  containerSectionOptions = {
+    image = mkNullStr "Container image reference (or .image/.build unit).";
+    containerName = mkNullStr "Explicit container name.";
+    autoUpdate = mkOpt (lib.types.nullOr (
+      lib.types.enum [
+        "registry"
+        "local"
+      ]
+    )) null "Podman auto-update policy.";
+    exec = mkNullStr "Command/arguments to run in the container.";
+    entrypoint = mkNullStr "Override the container image entrypoint.";
+    workingDir = mkNullStr "Working directory inside the container.";
+    publishPort = mkList "Port mappings (e.g. 127.0.0.1:8080:80).";
+    exposeHostPort = mkList "Ports exposed from the host.";
+    network = mkList "Networks or .network units to connect.";
+    networkAlias = mkList "Network aliases for the container.";
+    ip = mkNullStr "Static IPv4 address.";
+    ip6 = mkNullStr "Static IPv6 address.";
+    hostname = mkNullStr "Container hostname.";
+    dns = mkList "Custom DNS servers.";
+    dnsOption = mkList "Custom DNS options.";
+    dnsSearch = mkList "Custom DNS search domains.";
+    volume = mkList "Volumes, bind mounts, or .volume units.";
+    mount = mkList "Mount specifications passed to --mount.";
+    tmpfs = mkList "Tmpfs mounts inside the container.";
+    environment = mkKv "Environment variables (attrset of NAME = val or list of NAME=val).";
+    environmentFile = mkPathList "Paths to environment files.";
+    environmentHost = mkNullBool "Pass all host environment variables into the container.";
+    label = mkKv "Container labels (attrset or list of KEY=VAL).";
+    annotation = mkKv "Container annotations (attrset or list of KEY=VAL).";
+    secret = mkList "Podman secrets to mount or expose as env vars.";
+    pod = mkNullStr "Pod or .pod unit to join.";
+    user = mkNullScalar "User (UID or name[:group]) inside the container.";
+    group = mkNullScalar "Group (GID or name) inside the container.";
+    userNs = mkNullStr "User namespace mode (e.g. auto, keep-id, host).";
+    uidMap = mkList "UID mappings for the user namespace.";
+    gidMap = mkList "GID mappings for the user namespace.";
+    subUidMap = mkNullStr "SubUID mapping name from /etc/subuid.";
+    subGidMap = mkNullStr "SubGID mapping name from /etc/subgid.";
+    addCapability = mkList "Linux capabilities to add.";
+    dropCapability = mkList "Linux capabilities to drop.";
+    noNewPrivileges = mkNullBool "Prevent gaining additional privileges.";
+    readOnly = mkNullBool "Mount container root filesystem read-only.";
+    readOnlyTmpfs = mkNullBool "Mount read-write tmpfs on /run, /tmp, /var/tmp when readOnly=true.";
+    addDevice = mkList "Host devices to pass into the container.";
+    securityLabelDisable = mkNullBool "Disable SELinux/security labeling.";
+    securityLabelType = mkNullStr "Security label type.";
+    securityLabelLevel = mkNullStr "Security label level.";
+    seccompProfile = mkNullStr "Path to a custom seccomp profile.";
+    shmSize = mkNullStr "Size of /dev/shm.";
+    timezone = mkNullStr "Timezone inside the container.";
+    ulimit = mkList "Ulimit settings.";
+    pidsLimit = mkNullInt "Maximum number of PIDs in the container.";
+    pull = mkOpt (lib.types.nullOr (
+      lib.types.enum [
+        "always"
+        "missing"
+        "never"
+        "newer"
+      ]
+    )) null "Image pull policy.";
+    runInit = mkNullBool "Run an init process inside the container.";
+    stopSignal = mkNullStr "Signal used to stop the container.";
+    stopTimeout = mkNullInt "Seconds to wait before killing the container.";
+    logDriver = mkNullStr "Logging driver for the container.";
+    logOpt = mkList "Logging driver options.";
+    healthCmd = mkNullStr "Healthcheck command.";
+    healthInterval = mkNullStr "Healthcheck interval.";
+    healthRetries = mkNullInt "Healthcheck retries before unhealthy.";
+    healthStartPeriod = mkNullStr "Healthcheck startup grace period.";
+    healthTimeout = mkNullStr "Healthcheck command timeout.";
+    healthOnFailure = mkOpt (lib.types.nullOr (
+      lib.types.enum [
+        "none"
+        "kill"
+        "restart"
+        "stop"
+      ]
+    )) null "Action when container becomes unhealthy.";
+    notify = mkOpt (lib.types.nullOr (
+      lib.types.either lib.types.bool (lib.types.enum [ "healthy" ])
+    )) null "Enable sd_notify support (true or healthy).";
+    podmanArgs = mkList "Extra arguments passed to podman run.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "container";
+  };
+
+  networkSectionOptions = {
+    networkName = mkNullStr "Explicit network name.";
+    driver = mkNullStr "Network driver (e.g. bridge, macvlan, ipvlan).";
+    subnet = mkList "Network subnet CIDR(s).";
+    gateway = mkList "Network gateway IP(s).";
+    ipRange = mkList "IP allocation range(s).";
+    ipv6 = mkNullBool "Enable IPv6 networking.";
+    internal = mkNullBool "Restrict external access from the network.";
+    disableDNS = mkNullBool "Disable the Podman DNS plugin on this network.";
+    dns = mkList "Custom DNS servers for this network.";
+    ipamDriver = mkNullStr "IPAM driver.";
+    interfaceName = mkNullStr "Host/bridge interface name.";
+    options = mkList "Driver-specific network options.";
+    label = mkKv "Network labels.";
+    podmanArgs = mkList "Extra arguments passed to podman network create.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "network";
+  };
+
+  volumeSectionOptions = {
+    volumeName = mkNullStr "Explicit volume name.";
+    device = mkNullStr "Device or host path to mount.";
+    type = mkNullStr "Filesystem type for the volume.";
+    options = mkNullStr "Mount options for the volume.";
+    driver = mkNullStr "Volume driver.";
+    image = mkNullStr "Image source when driver=image.";
+    user = mkNullScalar "Owner UID for the volume.";
+    group = mkNullScalar "Owner GID for the volume.";
+    copy = mkNullBool "Copy data from image on first mount.";
+    label = mkKv "Volume labels.";
+    podmanArgs = mkList "Extra arguments passed to podman volume create.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "volume";
+  };
+
+  podSectionOptions = {
+    podName = mkNullStr "Explicit pod name.";
+    publishPort = mkList "Port mappings for the pod.";
+    network = mkList "Networks or .network units to connect.";
+    networkAlias = mkList "Network aliases for the pod.";
+    ip = mkNullStr "Static IPv4 address.";
+    ip6 = mkNullStr "Static IPv6 address.";
+    hostname = mkNullStr "Pod hostname.";
+    dns = mkList "Custom DNS servers.";
+    dnsOption = mkList "Custom DNS options.";
+    dnsSearch = mkList "Custom DNS search domains.";
+    volume = mkList "Shared volumes mounted in the pod.";
+    userNs = mkNullStr "User namespace mode for the pod.";
+    uidMap = mkList "UID mappings.";
+    gidMap = mkList "GID mappings.";
+    subUidMap = mkNullStr "SubUID mapping name.";
+    subGidMap = mkNullStr "SubGID mapping name.";
+    addHost = mkList "Extra /etc/hosts entries (host:ip).";
+    shmSize = mkNullStr "Size of /dev/shm.";
+    podmanArgs = mkList "Extra arguments passed to podman pod create.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "pod";
+  };
+
+  kubeSectionOptions = {
+    yaml = mkNullStr "Path to Kubernetes YAML file.";
+    autoUpdate = mkOpt (lib.types.nullOr (
+      lib.types.enum [
+        "registry"
+        "local"
+      ]
+    )) null "Podman auto-update policy.";
+    configMap = mkPathList "Paths to Kubernetes ConfigMap YAML files.";
+    network = mkList "Networks or .network units to connect.";
+    publishPort = mkList "Additional port mappings.";
+    userNs = mkNullStr "User namespace mode.";
+    logDriver = mkNullStr "Logging driver.";
+    exitCodePropagation = mkNullStr "Exit code propagation mode.";
+    kubeDownForce = mkNullBool "Force removal when stopping kube play.";
+    setWorkingDirectory = mkNullStr "Working directory setting (yaml or path).";
+    podmanArgs = mkList "Extra arguments passed to podman kube play.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "kube";
+  };
+
+  imageSectionOptions = {
+    image = mkNullStr "Container image reference to pull.";
+    imageTag = mkNullStr "Local image tag name.";
+    allTags = mkNullBool "Pull all tags for the image.";
+    arch = mkNullStr "Target CPU architecture.";
+    os = mkNullStr "Target OS.";
+    variant = mkNullStr "Target CPU architecture variant.";
+    authFile = mkNullStr "Path to registry authentication file.";
+    certDir = mkNullStr "Path to TLS certificate directory.";
+    creds = mkNullStr "Registry credentials (username[:password]).";
+    decryptionKey = mkNullStr "Decryption key for encrypted images.";
+    tlsVerify = mkNullBool "Verify TLS certificates when pulling.";
+    podmanArgs = mkList "Extra arguments passed to podman image pull.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "image";
+  };
+
+  buildSectionOptions = {
+    file = mkNullStr "Path to Containerfile/Dockerfile.";
+    imageTag = mkList "Image tag(s) for the built image.";
+    setWorkingDirectory = mkNullStr "Build context directory.";
+    arch = mkNullStr "Target CPU architecture.";
+    target = mkNullStr "Target build stage.";
+    annotation = mkKv "Image annotations.";
+    authFile = mkNullStr "Path to registry authentication file.";
+    dns = mkList "Custom DNS servers.";
+    dnsOption = mkList "Custom DNS options.";
+    dnsSearch = mkList "Custom DNS search domains.";
+    environment = mkKv "Build environment variables.";
+    forceRM = mkNullBool "Always remove intermediate containers.";
+    groupAdd = mkList "Additional groups.";
+    label = mkKv "Image labels.";
+    network = mkNullStr "Network mode during build.";
+    pull = mkNullStr "Image pull policy during build.";
+    retry = mkNullInt "Number of times to retry pull/push.";
+    retryDelay = mkNullStr "Delay between retries.";
+    secret = mkList "Secrets exposed during build.";
+    tlsVerify = mkNullBool "Verify TLS certificates.";
+    variant = mkNullStr "Target CPU architecture variant.";
+    volume = mkList "Volumes mounted during build.";
+    podmanArgs = mkList "Extra arguments passed to podman build.";
+    globalArgs = mkList "Extra global arguments passed to podman.";
+    extraConfig = mkExtraConfig "build";
+  };
+
+  mkTypedUnitType =
+    primaryKey: primaryOptions:
+    lib.types.either lib.types.str (
+      lib.types.submodule {
+        options = {
+          unit = unitSectionOptions;
+          ${primaryKey} = primaryOptions;
+          service = serviceSectionOptions;
+          install = installSectionOptions;
+          quadlet = quadletSectionOptions;
+          extraSections = mkOpt unitAttrType { } "Additional custom INI sections for this Quadlet unit.";
+          rawConfig = mkOpt (lib.types.nullOr lib.types.lines) null "Raw INI lines appended to the generated Quadlet unit.";
+        };
+      }
+    );
+
+  quadletTypes = {
+    containers = {
+      ext = "container";
+      options = containerSectionOptions;
+    };
+    networks = {
+      ext = "network";
+      options = networkSectionOptions;
+    };
+    volumes = {
+      ext = "volume";
+      options = volumeSectionOptions;
+    };
+    pods = {
+      ext = "pod";
+      options = podSectionOptions;
+    };
+    kube = {
+      ext = "kube";
+      options = kubeSectionOptions;
+    };
+    images = {
+      ext = "image";
+      options = imageSectionOptions;
+    };
+    builds = {
+      ext = "build";
+      options = buildSectionOptions;
+    };
+  };
+
+  mkUnitOption =
+    spec:
+    lib.mkOption {
+      type = lib.types.attrsOf (mkTypedUnitType spec.ext spec.options);
+      default = { };
+      description = "Quadlet .${spec.ext} units keyed by base name (without .${spec.ext}), as typed Nix submodules or raw INI strings.";
+    };
+
+  collectUnits =
+    svc:
+    let
+      typedUnits = lib.concatMapAttrs (
+        attr: spec:
+        lib.mapAttrs' (
+          unitName: unit:
+          lib.nameValuePair "${unitName}.${spec.ext}" {
+            primarySection = spec.ext;
+            inherit unit;
+          }
+        ) svc.${attr}
+      ) quadletTypes;
+      extraUnits = lib.mapAttrs (
+        _: unit: {
+          primarySection = null;
+          inherit unit;
+        }
+      ) svc.extraFiles;
+    in
+    typedUnits // extraUnits;
+
   renderValue = v: if builtins.isBool v then lib.boolToString v else toString v;
 
   renderEntry =
     key: val:
-    let
-      values = if builtins.isList val then val else [ val ];
-    in
-    map (v: "${toPascal key}=${renderValue v}") values;
+    if val == null || val == [ ] || val == { } then
+      [ ]
+    else if builtins.isAttrs val then
+      lib.mapAttrsToList (k: v: "${toPascal key}=${k}=${renderValue v}") val
+    else if builtins.isList val then
+      map (v: "${toPascal key}=${renderValue v}") val
+    else
+      [ "${toPascal key}=${renderValue val}" ];
 
   renderSection =
-    section: entries:
+    primarySection: section: entries:
     let
-      lines = lib.concatLists (lib.mapAttrsToList renderEntry entries);
+      extra = entries.extraConfig or { };
+      base = builtins.removeAttrs entries [ "extraConfig" ];
+      merged = base // extra;
+      lines = lib.concatLists (lib.mapAttrsToList renderEntry merged);
     in
-    lib.concatStringsSep "\n" ([ "[${toPascal section}]" ] ++ lines);
+    if lines == [ ] && section != primarySection then
+      null
+    else
+      lib.concatStringsSep "\n" ([ "[${toPascal section}]" ] ++ lines);
 
   renderUnit =
-    unit:
+    primarySection: unit:
     if builtins.isString unit then
       unit
+    else if primarySection == null then
+      (lib.concatStringsSep "\n\n" (
+        lib.filter (s: s != null) (lib.mapAttrsToList (renderSection null) unit)
+      ))
+      + "\n"
     else
-      (lib.concatStringsSep "\n\n" (lib.mapAttrsToList renderSection unit)) + "\n";
+      let
+        orderedSections = [
+          "unit"
+          primarySection
+          "service"
+          "install"
+          "quadlet"
+        ];
+        renderedOrdered = lib.filter (s: s != null) (
+          map (sec: renderSection primarySection sec unit.${sec}) orderedSections
+        );
+        renderedExtra = lib.filter (s: s != null) (
+          lib.mapAttrsToList (renderSection primarySection) unit.extraSections
+        );
+        body = lib.concatStringsSep "\n\n" (renderedOrdered ++ renderedExtra);
+        rawSuffix =
+          if unit.rawConfig != null && unit.rawConfig != "" then
+            "\n\n" + lib.removeSuffix "\n" unit.rawConfig
+          else
+            "";
+      in
+      body + rawSuffix + "\n";
 
   mkQuadletDir =
     name: svc:
     let
       rawDir = pkgs.linkFarm "quadlet-${name}-raw" (
-        lib.mapAttrsToList (unitName: unit: {
+        lib.mapAttrsToList (unitName: entry: {
           name = unitName;
-          path = pkgs.writeText "${name}-${lib.replaceStrings [ "/" ] [ "-" ] unitName}" (renderUnit unit);
+          path = pkgs.writeText "${name}-${lib.replaceStrings [ "/" ] [ "-" ] unitName}" (
+            renderUnit entry.primarySection entry.unit
+          );
         }) (collectUnits svc)
       );
     in
@@ -173,17 +541,182 @@ let
   autoUpdateServices = lib.filterAttrs (_: svc: svc.autoUpdate.enable) enabledServices;
   autoPruneServices = lib.filterAttrs (_: svc: svc.autoPrune.enable) enabledServices;
 
+  rootlessUsersCfg = config.virtualisation.podman.rootlessUsers;
+  enabledRootlessUsers = lib.filterAttrs (_: u: u.enable) rootlessUsersCfg;
+  autoUpdateRootlessUsers = lib.filterAttrs (_: u: u.autoUpdate.enable) enabledRootlessUsers;
+  autoPruneRootlessUsers = lib.filterAttrs (_: u: u.autoPrune.enable) enabledRootlessUsers;
+
   autoUpdateFlags =
-    svc:
-    [ "--rollback=${lib.boolToString svc.autoUpdate.rollback}" ]
-    ++ svc.autoUpdate.flags;
+    auCfg:
+    [ "--rollback=${lib.boolToString auCfg.rollback}" ]
+    ++ auCfg.flags;
 
   autoPruneFlags =
-    svc:
-    lib.optional svc.autoPrune.all "--all"
-    ++ lib.optional svc.autoPrune.volumes "--volumes"
-    ++ lib.optional (svc.autoPrune.until != null) "--filter=until=${svc.autoPrune.until}"
-    ++ svc.autoPrune.flags;
+    apCfg:
+    lib.optional apCfg.all "--all"
+    ++ lib.optional apCfg.volumes "--volumes"
+    ++ lib.optional (apCfg.until != null) "--filter=until=${apCfg.until}"
+    ++ apCfg.flags;
+
+  mkAutoUpdateOptions = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether to enable periodic podman auto-update for this user.";
+    };
+
+    dates = lib.mkOption {
+      type = lib.types.str;
+      default = "daily";
+      description = "Systemd OnCalendar schedule for podman auto-update.";
+    };
+
+    randomizedDelaySec = lib.mkOption {
+      type = lib.types.either lib.types.int lib.types.str;
+      default = "900";
+      description = "RandomizedDelaySec for the podman auto-update timer.";
+    };
+
+    persistent = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether the podman auto-update timer catches up on missed runs.";
+    };
+
+    rollback = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether to roll back to the previous image if an updated container fails to start (--rollback).";
+    };
+
+    flags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "--dry-run" ];
+      description = "Extra flags passed to podman auto-update.";
+    };
+  };
+
+  mkAutoPruneOptions = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether to enable periodic podman system prune for this user.";
+    };
+
+    dates = lib.mkOption {
+      type = lib.types.str;
+      default = "weekly";
+      description = "Systemd OnCalendar schedule for podman system prune.";
+    };
+
+    randomizedDelaySec = lib.mkOption {
+      type = lib.types.either lib.types.int lib.types.str;
+      default = "1800";
+      description = "RandomizedDelaySec for the podman system prune timer.";
+    };
+
+    persistent = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether the podman system prune timer catches up on missed runs.";
+    };
+
+    all = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether to remove all unused images, not just dangling ones (--all).";
+    };
+
+    until = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "168h";
+      example = "72h";
+      description = "Only prune unused containers, networks, and images older than this Go duration (--filter=until=<value>). Set to null to disable.";
+    };
+
+    volumes = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to also prune unused volumes (--volumes). Disabled by default to protect persistent data.";
+    };
+
+    flags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "--filter=label=temp=true" ];
+      description = "Extra flags passed to podman system prune --force.";
+    };
+  };
+
+  mkAutoUpdateService =
+    {
+      userName,
+      uid ? null,
+      auCfg,
+    }:
+    {
+      description = "Podman auto-update for rootless user ${userName}";
+      requires = lib.optionals (uid != null) [ "user@${toString uid}.service" ];
+      after =
+        (if uid != null then [ "user@${toString uid}.service" ] else [ "systemd-logind.service" ])
+        ++ [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        exec ${pkgs.systemd}/bin/systemd-run \
+          --user \
+          --machine=${lib.escapeShellArg "${userName}@.host"} \
+          --wait \
+          --collect \
+          --pipe \
+          --service-type=oneshot \
+          --description=${lib.escapeShellArg "Podman auto-update for ${userName}"} \
+          ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
+          auto-update ${lib.escapeShellArgs (autoUpdateFlags auCfg)}
+      '';
+    };
+
+  mkAutoPruneService =
+    {
+      userName,
+      uid ? null,
+      apCfg,
+    }:
+    {
+      description = "Podman system prune for rootless user ${userName}";
+      requires = lib.optionals (uid != null) [ "user@${toString uid}.service" ];
+      after =
+        if uid != null then [ "user@${toString uid}.service" ] else [ "systemd-logind.service" ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        exec ${pkgs.systemd}/bin/systemd-run \
+          --user \
+          --machine=${lib.escapeShellArg "${userName}@.host"} \
+          --wait \
+          --collect \
+          --pipe \
+          --service-type=oneshot \
+          --description=${lib.escapeShellArg "Podman system prune for ${userName}"} \
+          ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
+          system prune --force ${lib.escapeShellArgs (autoPruneFlags apCfg)}
+      '';
+    };
+
+  mkMaintenanceTimer =
+    {
+      description,
+      timerCfg,
+    }:
+    {
+      inherit description;
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = timerCfg.dates;
+        RandomizedDelaySec = timerCfg.randomizedDelaySec;
+        Persistent = timerCfg.persistent;
+      };
+    };
 
   serviceUnitNames = lib.mapAttrs (
     _: svc: lib.attrNames (svc.containers // svc.pods // svc.kube)
@@ -518,13 +1051,13 @@ in
               description = "Extra supplementary groups for the service user.";
             };
 
-            containers = mkUnitOption "container";
-            networks = mkUnitOption "network";
-            volumes = mkUnitOption "volume";
-            pods = mkUnitOption "pod";
-            kube = mkUnitOption "kube";
-            images = mkUnitOption "image";
-            builds = mkUnitOption "build";
+            containers = mkUnitOption quadletTypes.containers;
+            networks = mkUnitOption quadletTypes.networks;
+            volumes = mkUnitOption quadletTypes.volumes;
+            pods = mkUnitOption quadletTypes.pods;
+            kube = mkUnitOption quadletTypes.kube;
+            images = mkUnitOption quadletTypes.images;
+            builds = mkUnitOption quadletTypes.builds;
 
             extraFiles = lib.mkOption {
               type = lib.types.attrsOf unitEntryType;
@@ -544,96 +1077,9 @@ in
               description = "Whether to validate Quadlet units at build time using podman-user-generator --user --dryrun.";
             };
 
-            autoUpdate = {
-              enable = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether to enable periodic podman auto-update for this service user.";
-              };
+            autoUpdate = mkAutoUpdateOptions;
 
-              dates = lib.mkOption {
-                type = lib.types.str;
-                default = "daily";
-                description = "Systemd OnCalendar schedule for podman auto-update.";
-              };
-
-              randomizedDelaySec = lib.mkOption {
-                type = lib.types.either lib.types.int lib.types.str;
-                default = "900";
-                description = "RandomizedDelaySec for the podman auto-update timer.";
-              };
-
-              persistent = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether the podman auto-update timer catches up on missed runs.";
-              };
-
-              rollback = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether to roll back to the previous image if an updated container fails to start (--rollback).";
-              };
-
-              flags = lib.mkOption {
-                type = lib.types.listOf lib.types.str;
-                default = [ ];
-                example = [ "--dry-run" ];
-                description = "Extra flags passed to podman auto-update.";
-              };
-            };
-
-            autoPrune = {
-              enable = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether to enable periodic podman system prune for this service user.";
-              };
-
-              dates = lib.mkOption {
-                type = lib.types.str;
-                default = "weekly";
-                description = "Systemd OnCalendar schedule for podman system prune.";
-              };
-
-              randomizedDelaySec = lib.mkOption {
-                type = lib.types.either lib.types.int lib.types.str;
-                default = "1800";
-                description = "RandomizedDelaySec for the podman system prune timer.";
-              };
-
-              persistent = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether the podman system prune timer catches up on missed runs.";
-              };
-
-              all = lib.mkOption {
-                type = lib.types.bool;
-                default = true;
-                description = "Whether to remove all unused images, not just dangling ones (--all).";
-              };
-
-              until = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
-                default = "168h";
-                example = "72h";
-                description = "Only prune unused containers, networks, and images older than this Go duration (--filter=until=<value>). Set to null to disable.";
-              };
-
-              volumes = lib.mkOption {
-                type = lib.types.bool;
-                default = false;
-                description = "Whether to also prune unused volumes (--volumes). Disabled by default to protect persistent data.";
-              };
-
-              flags = lib.mkOption {
-                type = lib.types.listOf lib.types.str;
-                default = [ ];
-                example = [ "--filter=label=temp=true" ];
-                description = "Extra flags passed to podman system prune --force.";
-              };
-            };
+            autoPrune = mkAutoPruneOptions;
           };
         }
       )
@@ -642,10 +1088,81 @@ in
     description = "Rootless Podman Quadlet services, each provisioned with an isolated nologin system user.";
   };
 
+  options.virtualisation.podman.rootlessUsers = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether to enable rootless Podman maintenance timers for this user.";
+          };
+
+          autoUpdate = mkAutoUpdateOptions;
+
+          autoPrune = mkAutoPruneOptions;
+        };
+      }
+    );
+    default = { };
+    description = "Per-user rootless Podman auto-update and auto-prune maintenance timers for existing users.";
+  };
+
   config = lib.mkMerge [
     {
       _module.args.secrets = lib.mapAttrs (_: s: s.path) config.sops.secrets;
     }
+    (lib.mkIf (enabledRootlessUsers != { }) {
+      assertions =
+        (lib.mapAttrsToList (name: _: {
+          assertion =
+            (config.users.users ? ${name})
+            && (config.users.users.${name}.isNormalUser || config.users.users.${name}.isSystemUser);
+          message = "virtualisation.podman.rootlessUsers.${name}: user '${name}' must exist in users.users.";
+        }) enabledRootlessUsers)
+        ++ (lib.mapAttrsToList (name: _: {
+          assertion = !(enabledServices ? ${name});
+          message = "virtualisation.podman.rootlessUsers.${name}: '${name}' is already managed by services.rootlessQuadlets.${name}.";
+        }) enabledRootlessUsers);
+
+      users.users = lib.mapAttrs (_: _: {
+        linger = lib.mkDefault true;
+      }) (lib.filterAttrs (_: u: u.autoUpdate.enable || u.autoPrune.enable) enabledRootlessUsers);
+
+      systemd.services =
+        (lib.mapAttrs' (
+          name: u:
+          lib.nameValuePair "podman-user-auto-update-${name}" (mkAutoUpdateService {
+            userName = name;
+            uid = config.users.users.${name}.uid or null;
+            auCfg = u.autoUpdate;
+          })
+        ) autoUpdateRootlessUsers)
+        // (lib.mapAttrs' (
+          name: u:
+          lib.nameValuePair "podman-user-auto-prune-${name}" (mkAutoPruneService {
+            userName = name;
+            uid = config.users.users.${name}.uid or null;
+            apCfg = u.autoPrune;
+          })
+        ) autoPruneRootlessUsers);
+
+      systemd.timers =
+        (lib.mapAttrs' (
+          name: u:
+          lib.nameValuePair "podman-user-auto-update-${name}" (mkMaintenanceTimer {
+            description = "Timer for Podman auto-update (${name})";
+            timerCfg = u.autoUpdate;
+          })
+        ) autoUpdateRootlessUsers)
+        // (lib.mapAttrs' (
+          name: u:
+          lib.nameValuePair "podman-user-auto-prune-${name}" (mkMaintenanceTimer {
+            description = "Timer for Podman system prune (${name})";
+            timerCfg = u.autoPrune;
+          })
+        ) autoPruneRootlessUsers);
+    })
     (lib.mkIf (enabledServices != { }) {
     assertions = [
       {
@@ -697,75 +1214,35 @@ in
     systemd.services =
       (lib.mapAttrs' (
         name: svc:
-        lib.nameValuePair "quadlet-auto-update-${name}" {
-          description = "Podman auto-update for rootless Quadlet user ${name}";
-          requires = [ "user@${toString svc.uid}.service" ];
-          after = [
-            "user@${toString svc.uid}.service"
-            "network-online.target"
-          ];
-          wants = [ "network-online.target" ];
-          serviceConfig.Type = "oneshot";
-          script = ''
-            exec ${pkgs.systemd}/bin/systemd-run \
-              --user \
-              --machine=${lib.escapeShellArg "${name}@.host"} \
-              --wait \
-              --collect \
-              --pipe \
-              --service-type=oneshot \
-              --description=${lib.escapeShellArg "Podman auto-update for ${name}"} \
-              ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
-              auto-update ${lib.escapeShellArgs (autoUpdateFlags svc)}
-          '';
-        }
+        lib.nameValuePair "quadlet-auto-update-${name}" (mkAutoUpdateService {
+          userName = name;
+          inherit (svc) uid;
+          auCfg = svc.autoUpdate;
+        })
       ) autoUpdateServices)
       // (lib.mapAttrs' (
         name: svc:
-        lib.nameValuePair "quadlet-auto-prune-${name}" {
-          description = "Podman system prune for rootless Quadlet user ${name}";
-          requires = [ "user@${toString svc.uid}.service" ];
-          after = [ "user@${toString svc.uid}.service" ];
-          serviceConfig.Type = "oneshot";
-          script = ''
-            exec ${pkgs.systemd}/bin/systemd-run \
-              --user \
-              --machine=${lib.escapeShellArg "${name}@.host"} \
-              --wait \
-              --collect \
-              --pipe \
-              --service-type=oneshot \
-              --description=${lib.escapeShellArg "Podman system prune for ${name}"} \
-              ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
-              system prune --force ${lib.escapeShellArgs (autoPruneFlags svc)}
-          '';
-        }
+        lib.nameValuePair "quadlet-auto-prune-${name}" (mkAutoPruneService {
+          userName = name;
+          inherit (svc) uid;
+          apCfg = svc.autoPrune;
+        })
       ) autoPruneServices);
 
     systemd.timers =
       (lib.mapAttrs' (
         name: svc:
-        lib.nameValuePair "quadlet-auto-update-${name}" {
+        lib.nameValuePair "quadlet-auto-update-${name}" (mkMaintenanceTimer {
           description = "Timer for Podman auto-update (${name})";
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnCalendar = svc.autoUpdate.dates;
-            RandomizedDelaySec = svc.autoUpdate.randomizedDelaySec;
-            Persistent = svc.autoUpdate.persistent;
-          };
-        }
+          timerCfg = svc.autoUpdate;
+        })
       ) autoUpdateServices)
       // (lib.mapAttrs' (
         name: svc:
-        lib.nameValuePair "quadlet-auto-prune-${name}" {
+        lib.nameValuePair "quadlet-auto-prune-${name}" (mkMaintenanceTimer {
           description = "Timer for Podman system prune (${name})";
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnCalendar = svc.autoPrune.dates;
-            RandomizedDelaySec = svc.autoPrune.randomizedDelaySec;
-            Persistent = svc.autoPrune.persistent;
-          };
-        }
+          timerCfg = svc.autoPrune;
+        })
       ) autoPruneServices);
   })
   ];
