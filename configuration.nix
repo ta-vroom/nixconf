@@ -25,7 +25,7 @@
 
   # Use the default LTS kernel (compatible with ZFS).
   boot.kernelPackages = pkgs.linuxPackages;
-
+  virtualisation.podman.enable = true;
   # Enable ZFS support and maintenance services.
   boot.supportedFilesystems = [ "zfs" ];
   boot.zfs.forceImportRoot = false;
