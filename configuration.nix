@@ -14,6 +14,12 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
+  # Enable Automatic Boot Assessment (boot counting and boot blessing).
+  boot.loader.systemd-boot.bootCounting = {
+    enable = true;
+    tries = 3;
+  };
+
   # Use latest kernel.
   boot.kernelPackages = pkgs.linuxPackages_latest;
 
