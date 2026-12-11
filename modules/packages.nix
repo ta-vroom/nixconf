@@ -24,6 +24,7 @@
     lsof
     file
     ouch
+    bat
 
     # Hardware, disk & ZFS diagnostics
     smartmontools
