@@ -34,8 +34,12 @@
         ];
       };
 
-      checks.${system} = import ./tests/bless-boot.nix {
-        inherit nixpkgs pkgs system;
-      };
+      checks.${system} =
+        (import ./tests/bless-boot.nix {
+          inherit nixpkgs pkgs system;
+        })
+        // (import ./tests/rootless-quadlet.nix {
+          inherit nixpkgs pkgs system;
+        });
     };
 }

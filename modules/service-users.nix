@@ -6,7 +6,22 @@ in
   # Rootless Podman services, each isolated under its own nologin system user.
   # Replace or remove `example-svc` when adding your real services.
   services.rootlessQuadlets.example-svc = {
-    uid = 2000;
+    # Optional: override the auto-assigned deterministic UID (50000-59999).
+    # uid = 50000;
+
+    autoUpdate = {
+      enable = true;
+      dates = "daily";
+      rollback = true;
+    };
+
+    autoPrune = {
+      enable = true;
+      dates = "weekly";
+      all = true;
+      until = "168h";
+      volumes = false;
+    };
 
     # Declare sops-nix secrets owned by `example-svc` (mode 0400):
     # secrets.example_env = { };

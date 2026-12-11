@@ -6,6 +6,33 @@ let
   enabledList = lib.attrValues enabledServices;
   enabledUids = map (svc: svc.uid) enabledList;
 
+  hexDigitToInt = {
+    "0" = 0;
+    "1" = 1;
+    "2" = 2;
+    "3" = 3;
+    "4" = 4;
+    "5" = 5;
+    "6" = 6;
+    "7" = 7;
+    "8" = 8;
+    "9" = 9;
+    "a" = 10;
+    "b" = 11;
+    "c" = 12;
+    "d" = 13;
+    "e" = 14;
+    "f" = 15;
+  };
+
+  hexToInt =
+    hex:
+    lib.foldl' (acc: ch: acc * 16 + hexDigitToInt.${ch}) 0 (lib.stringToCharacters hex);
+
+  autoUidFor =
+    name:
+    50000 + (lib.mod (hexToInt (builtins.substring 0 8 (builtins.hashString "sha256" name))) 10000);
+
   unitValueType = lib.types.oneOf [
     lib.types.str
     lib.types.int
@@ -143,6 +170,20 @@ let
       '';
 
   serviceNames = lib.attrNames enabledServices;
+  autoUpdateServices = lib.filterAttrs (_: svc: svc.autoUpdate.enable) enabledServices;
+  autoPruneServices = lib.filterAttrs (_: svc: svc.autoPrune.enable) enabledServices;
+
+  autoUpdateFlags =
+    svc:
+    [ "--rollback=${lib.boolToString svc.autoUpdate.rollback}" ]
+    ++ svc.autoUpdate.flags;
+
+  autoPruneFlags =
+    svc:
+    lib.optional svc.autoPrune.all "--all"
+    ++ lib.optional svc.autoPrune.volumes "--volumes"
+    ++ lib.optional (svc.autoPrune.until != null) "--filter=until=${svc.autoPrune.until}"
+    ++ svc.autoPrune.flags;
 
   serviceUnitNames = lib.mapAttrs (
     _: svc: lib.attrNames (svc.containers // svc.pods // svc.kube)
@@ -460,7 +501,9 @@ in
 
             uid = lib.mkOption {
               type = lib.types.int;
-              description = "Static UID/GID for the service user and /etc/containers/systemd/users/<uid> directory.";
+              default = autoUidFor name;
+              defaultText = lib.literalExpression "deterministic UID in 50000-59999 derived from service name";
+              description = "Static UID/GID for the service user and /etc/containers/systemd/users/<uid> directory. Defaults to a deterministic UID in 50000-59999 derived from the service name.";
             };
 
             home = lib.mkOption {
@@ -500,6 +543,97 @@ in
               default = true;
               description = "Whether to validate Quadlet units at build time using podman-user-generator --user --dryrun.";
             };
+
+            autoUpdate = {
+              enable = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to enable periodic podman auto-update for this service user.";
+              };
+
+              dates = lib.mkOption {
+                type = lib.types.str;
+                default = "daily";
+                description = "Systemd OnCalendar schedule for podman auto-update.";
+              };
+
+              randomizedDelaySec = lib.mkOption {
+                type = lib.types.either lib.types.int lib.types.str;
+                default = "900";
+                description = "RandomizedDelaySec for the podman auto-update timer.";
+              };
+
+              persistent = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether the podman auto-update timer catches up on missed runs.";
+              };
+
+              rollback = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to roll back to the previous image if an updated container fails to start (--rollback).";
+              };
+
+              flags = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [ "--dry-run" ];
+                description = "Extra flags passed to podman auto-update.";
+              };
+            };
+
+            autoPrune = {
+              enable = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to enable periodic podman system prune for this service user.";
+              };
+
+              dates = lib.mkOption {
+                type = lib.types.str;
+                default = "weekly";
+                description = "Systemd OnCalendar schedule for podman system prune.";
+              };
+
+              randomizedDelaySec = lib.mkOption {
+                type = lib.types.either lib.types.int lib.types.str;
+                default = "1800";
+                description = "RandomizedDelaySec for the podman system prune timer.";
+              };
+
+              persistent = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether the podman system prune timer catches up on missed runs.";
+              };
+
+              all = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Whether to remove all unused images, not just dangling ones (--all).";
+              };
+
+              until = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = "168h";
+                example = "72h";
+                description = "Only prune unused containers, networks, and images older than this Go duration (--filter=until=<value>). Set to null to disable.";
+              };
+
+              volumes = lib.mkOption {
+                type = lib.types.bool;
+                default = false;
+                description = "Whether to also prune unused volumes (--volumes). Disabled by default to protect persistent data.";
+              };
+
+              flags = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [ "--filter=label=temp=true" ];
+                description = "Extra flags passed to podman system prune --force.";
+              };
+            };
           };
         }
       )
@@ -516,7 +650,7 @@ in
     assertions = [
       {
         assertion = lib.length enabledUids == lib.length (lib.unique enabledUids);
-        message = "services.rootlessQuadlets: each enabled service must have a unique uid.";
+        message = "services.rootlessQuadlets: each enabled service must have a unique uid (set an explicit uid if auto-assigned UIDs collide).";
       }
     ];
 
@@ -559,32 +693,80 @@ in
       ) enabledServices
     );
 
-    # Rootless Podman auto-update and weekly cleanup timers for lingering users.
-    systemd.user.timers."podman-auto-update" = {
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = "daily";
-        RandomizedDelaySec = "900";
-        Persistent = true;
-      };
-    };
+    # Per-service rootless Podman auto-update and cleanup services and timers.
+    systemd.services =
+      (lib.mapAttrs' (
+        name: svc:
+        lib.nameValuePair "quadlet-auto-update-${name}" {
+          description = "Podman auto-update for rootless Quadlet user ${name}";
+          requires = [ "user@${toString svc.uid}.service" ];
+          after = [
+            "user@${toString svc.uid}.service"
+            "network-online.target"
+          ];
+          wants = [ "network-online.target" ];
+          serviceConfig.Type = "oneshot";
+          script = ''
+            exec ${pkgs.systemd}/bin/systemd-run \
+              --user \
+              --machine=${lib.escapeShellArg "${name}@.host"} \
+              --wait \
+              --collect \
+              --pipe \
+              --service-type=oneshot \
+              --description=${lib.escapeShellArg "Podman auto-update for ${name}"} \
+              ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
+              auto-update ${lib.escapeShellArgs (autoUpdateFlags svc)}
+          '';
+        }
+      ) autoUpdateServices)
+      // (lib.mapAttrs' (
+        name: svc:
+        lib.nameValuePair "quadlet-auto-prune-${name}" {
+          description = "Podman system prune for rootless Quadlet user ${name}";
+          requires = [ "user@${toString svc.uid}.service" ];
+          after = [ "user@${toString svc.uid}.service" ];
+          serviceConfig.Type = "oneshot";
+          script = ''
+            exec ${pkgs.systemd}/bin/systemd-run \
+              --user \
+              --machine=${lib.escapeShellArg "${name}@.host"} \
+              --wait \
+              --collect \
+              --pipe \
+              --service-type=oneshot \
+              --description=${lib.escapeShellArg "Podman system prune for ${name}"} \
+              ${lib.escapeShellArg (lib.getExe pkgs.podman)} \
+              system prune --force ${lib.escapeShellArgs (autoPruneFlags svc)}
+          '';
+        }
+      ) autoPruneServices);
 
-    systemd.user.services."podman-prune" = {
-      description = "Prune unused rootless Podman data";
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${lib.getExe pkgs.podman} system prune --force";
-      };
-    };
-
-    systemd.user.timers."podman-prune" = {
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = "weekly";
-        RandomizedDelaySec = "1800";
-        Persistent = true;
-      };
-    };
+    systemd.timers =
+      (lib.mapAttrs' (
+        name: svc:
+        lib.nameValuePair "quadlet-auto-update-${name}" {
+          description = "Timer for Podman auto-update (${name})";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = svc.autoUpdate.dates;
+            RandomizedDelaySec = svc.autoUpdate.randomizedDelaySec;
+            Persistent = svc.autoUpdate.persistent;
+          };
+        }
+      ) autoUpdateServices)
+      // (lib.mapAttrs' (
+        name: svc:
+        lib.nameValuePair "quadlet-auto-prune-${name}" {
+          description = "Timer for Podman system prune (${name})";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = svc.autoPrune.dates;
+            RandomizedDelaySec = svc.autoPrune.randomizedDelaySec;
+            Persistent = svc.autoPrune.persistent;
+          };
+        }
+      ) autoPruneServices);
   })
   ];
 }
