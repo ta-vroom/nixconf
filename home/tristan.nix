@@ -12,23 +12,22 @@
   programs.home-manager.enable = true;
 
   home.packages = with pkgs; [
-    # User-specific packages go here.
+    # Neovim plugin/Treesitter build dependencies & runtimes
+    gcc
+    gnumake
+    unzip
+    tree-sitter
+    nodejs
+
+    # Nix & Lua LSPs / formatters
+    nixd
+    nixfmt
+    lua-language-server
+    stylua
   ];
 
-  # Example: manage Neovim config via Home Manager
-  # (Or manage raw Lua files via `xdg.configFile."nvim".source = ./nvim;`)
-  # programs.neovim = {
-  #   enable = true;
-  #   defaultEditor = true;
-  #   viAlias = true;
-  #   vimAlias = true;
-  #   plugins = with pkgs.vimPlugins; [
-  #     # telescope-nvim
-  #     # nvim-treesitter.withAllGrammars
-  #   ];
-  #   extraLuaConfig = ''
-  #     vim.opt.number = true
-  #     vim.opt.relativenumber = true
-  #   '';
-  # };
+  # Manage ~/.config/nvim directly (e.g. LazyVim or kickstart.nvim), or
+  # symlink an out-of-store directory from this repo (add `config` to args above):
+  # xdg.configFile."nvim".source =
+  #   config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Projects/nixconf/home/nvim";
 }
