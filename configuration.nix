@@ -13,6 +13,14 @@
   # Enable flakes and the modern nix CLI.
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
+  # Automatically clean old generations and hardlink-optimise the Nix store.
+  nix.gc = {
+    automatic = true;
+    dates = "weekly";
+    options = "--delete-older-than 30d";
+  };
+  nix.optimise.automatic = true;
+
   # Use the systemd-boot EFI boot loader.
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
@@ -93,9 +101,36 @@
   # List packages installed in system profile.
   # You can use https://search.nixos.org/ to find more packages (and options).
   environment.systemPackages = with pkgs; [
-     vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
-     wget
-     git
+    vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
+    wget
+    git
+
+    # Shells
+    fish
+
+    # Container helper
+    podman-compose
+
+    # Core CLI & SSH essentials
+    tmux
+    curl
+    jq
+    rsync
+    ripgrep
+    fd
+    lsof
+    file
+    unzip
+
+    # Hardware, disk & ZFS diagnostics
+    smartmontools
+    nvme-cli
+    pciutils
+    usbutils
+    lm_sensors
+    htop
+    iotop
+    ncdu
   ];
 
   # Some programs need SUID wrappers, can be configured further or are
@@ -107,6 +142,17 @@
   # };
 
   # List services that you want to enable:
+
+  # Enable Podman for container workloads.
+  virtualisation.podman = {
+    enable = true;
+    dockerCompat = true;
+    defaultNetwork.settings.dns_enabled = true;
+    autoPrune.enable = true;
+  };
+
+  # Enable SMART disk health monitoring.
+  services.smartd.enable = true;
 
   # Enable the OpenSSH daemon.
   services.openssh.enable = true;
