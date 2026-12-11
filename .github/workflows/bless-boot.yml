@@ -1,0 +1,37 @@
+name: Test bless-boot module
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enable KVM access for NixOS VM test
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Restore Nix store cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Run bless-boot evaluation checks
+        run: nix build .#checks.x86_64-linux.bless-boot-eval --no-link
+
+      - name: Verify NixOS configuration evaluates
+        run: nix eval .#nixosConfigurations.nixos.config.system.build.toplevel.drvPath
+
+      - name: Run bless-boot NixOS VM integration test
+        run: nix build .#checks.x86_64-linux.bless-boot-vm --no-link -L

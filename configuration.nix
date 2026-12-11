@@ -17,6 +17,7 @@
     ./modules/users.nix
     ./modules/rootless-quadlet.nix
     ./modules/service-users.nix
+    ./modules/bless-boot.nix
   ];
 
   # Enable flakes and the modern nix CLI.
