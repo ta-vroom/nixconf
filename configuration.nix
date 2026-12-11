@@ -8,16 +8,23 @@
   imports =
     [ # Include the results of the hardware scan.
       ./hardware-configuration.nix
+      ./modules/packages.nix
+      ./modules/users.nix
+      ./modules/rootless-quadlet.nix
+      ./modules/service-users.nix
     ];
 
   # Enable flakes and the modern nix CLI.
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # Automatically clean old generations and hardlink-optimise the Nix store.
-  nix.gc = {
-    automatic = true;
-    dates = "weekly";
-    options = "--delete-older-than 30d";
+  programs.nh = {
+    enable = true;
+    clean = {
+      enable = true;
+      dates = "weekly";
+      extraArgs = "--keep-since 30d --keep 5";
+    };
   };
   nix.optimise.automatic = true;
 
@@ -86,49 +93,8 @@
   # Enable touchpad support (enabled default in most desktopManager).
   # services.libinput.enable = true;
 
-  # Define a user account. Don't forget to set a password with ‘passwd’.
-  users.users.tristan = {
-    isNormalUser = true;
-    shell = pkgs.fish;
-    extraGroups = [ "wheel" ]; # Enable ‘sudo’ for the user.
-    packages = with pkgs; [
-      tree
-    ];
-  };
-
   # programs.firefox.enable = true;
-  programs.fish.enable = true;
-  # List packages installed in system profile.
-  # You can use https://search.nixos.org/ to find more packages (and options).
-  environment.systemPackages = with pkgs; [
-    vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
-    wget
-    git
-
-    # Container helper
-    podman-compose
-
-    # Core CLI & SSH essentials
-    tmux
-    curl
-    jq
-    rsync
-    ripgrep
-    fd
-    lsof
-    file
-    unzip
-
-    # Hardware, disk & ZFS diagnostics
-    smartmontools
-    nvme-cli
-    pciutils
-    usbutils
-    lm_sensors
-    htop
-    iotop
-    ncdu
-  ];
+  security.polkit.enable = true;
 
   # Some programs need SUID wrappers, can be configured further or are
   # started in user sessions.
