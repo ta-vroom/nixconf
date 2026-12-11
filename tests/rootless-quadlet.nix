@@ -146,7 +146,7 @@ let
   };
 
   unknownRootlessUserSys = evalWith {
-    virtualisation.podman.rootlessUsers.nobody.enable = true;
+    virtualisation.podman.rootlessUsers.nonexistent-user.enable = true;
   };
 
   overlapRootlessUserSys = evalWith {
