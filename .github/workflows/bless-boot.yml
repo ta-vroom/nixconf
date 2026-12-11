@@ -31,7 +31,7 @@ jobs:
         run: nix build .#checks.x86_64-linux.bless-boot-eval --no-link
 
       - name: Verify NixOS configuration evaluates
-        run: nix eval .#nixosConfigurations.nixos.config.system.build.toplevel.drvPath
+        run: nix eval .#nixosConfigurations.nautilus.config.system.build.toplevel.drvPath
 
       - name: Run bless-boot NixOS VM integration test
         run: nix build .#checks.x86_64-linux.bless-boot-vm --no-link -L

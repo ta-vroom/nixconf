@@ -19,7 +19,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in
     {
-      nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
+      nixosConfigurations.nautilus = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           ./configuration.nix

@@ -31,6 +31,7 @@
     file
     ouch
     bat
+    fastfetch
 
     # Secrets
     sops

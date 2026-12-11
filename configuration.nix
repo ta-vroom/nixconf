@@ -69,7 +69,7 @@
     "zswap.shrinker_enabled=1"
   ];
 
-  networking.hostName = "nixos"; # Define your hostname.
+  networking.hostName = "nautilus"; # Define your hostname.
   networking.hostId = "5b62f278"; # Required by ZFS (derived from /etc/machine-id)
 
   # Use systemd-networkd and systemd-resolved for networking.
@@ -130,14 +130,6 @@
     enable = true;
     dockerCompat = true;
     defaultNetwork.settings.dns_enabled = true;
-    autoPrune = {
-      enable = true;
-      dates = "weekly";
-      flags = [
-        "--all"
-        "--filter=until=168h"
-      ];
-    };
 
     # Opt in normal users for per-user rootless Podman auto-update / auto-prune:
     # rootlessUsers.tristan = {
@@ -151,6 +143,12 @@
 
   # Enable the OpenSSH daemon.
   services.openssh.enable = true;
+
+  # Customize the TTY login banner (/etc/issue).
+  services.getty = {
+    greetingLine = ''<<< \n (\m) - \l | \4 >>>'';
+    helpLine = "";
+  };
 
   # Enable nix-ld so unpatched binaries (e.g. VS Code Remote-SSH server, Mason LSPs) work on NixOS.
   programs.nix-ld.enable = true;
