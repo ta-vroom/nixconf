@@ -19,8 +19,9 @@
 
   networking.hostName = "nixos"; # Define your hostname.
 
-  # Configure network connections interactively with nmcli or nmtui.
-  networking.networkmanager.enable = true;
+  # Use systemd-networkd and systemd-resolved for networking.
+  networking.useNetworkd = true;
+  services.resolved.enable = true;
 
   # Set your time zone.
   # time.timeZone = "Europe/Amsterdam";
