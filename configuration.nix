@@ -29,6 +29,7 @@
   # Automatically clean old generations and hardlink-optimise the Nix store.
   programs.nh = {
     enable = true;
+    flake = "/home/tristan/Projects/nixconf";
     clean = {
       enable = true;
       dates = "weekly";
