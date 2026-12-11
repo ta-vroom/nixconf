@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
@@ -9,8 +10,53 @@ let
   cfg = config.boot.blessBoot;
   enabledChecks = lib.filterAttrs (_: check: check.enable) cfg.checks;
   enabledUserUnits = lib.filterAttrs (_: u: u.enable) cfg.requiredUserUnits;
+  checkedUserUnits = lib.filterAttrs (_: u: !u.ignoreMissing) enabledUserUnits;
 
   timeoutType = lib.types.either lib.types.int lib.types.str;
+
+  userUnitMap = {
+    services = "service";
+    targets = "target";
+    sockets = "socket";
+    timers = "timer";
+  };
+
+  knownSystemdUserUnits = lib.concatLists (
+    lib.mapAttrsToList (
+      attr: ext:
+      map (n: "${n}.${ext}") (
+        builtins.attrNames (lib.filterAttrs (_: unitCfg: unitCfg.enable or true) config.systemd.user.${attr})
+      )
+    ) userUnitMap
+  );
+
+  quadletSuffixMap = {
+    containers = ".service";
+    kube = ".service";
+    pods = "-pod.service";
+    networks = "-network.service";
+    volumes = "-volume.service";
+    images = "-image.service";
+    builds = "-build.service";
+  };
+
+  quadletUnitsFor =
+    svc:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        attr: suffix:
+        map (n: "${n}${suffix}") (builtins.attrNames (svc.${attr} or { }))
+      ) quadletSuffixMap
+    );
+
+  knownUserUnitsFor =
+    user:
+    knownSystemdUserUnits
+    ++ lib.optionals (
+      (options.services ? rootlessQuadlets)
+      && (config.services.rootlessQuadlets ? ${user})
+      && config.services.rootlessQuadlets.${user}.enable
+    ) (quadletUnitsFor config.services.rootlessQuadlets.${user});
 in
 {
   options.boot.blessBoot = {
@@ -18,6 +64,12 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether generated boot-blessing check services trigger a system reboot on failure (FailureAction=reboot).";
+    };
+
+    ignoreMissing = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to skip NixOS build-time assertions that verify required user units and their users exist.";
     };
 
     requiredUnits = lib.mkOption {
@@ -120,6 +172,12 @@ in
                 default = cfg.rebootOnFailure;
                 description = "Whether failure or timeout triggers FailureAction=reboot.";
               };
+
+              ignoreMissing = lib.mkOption {
+                type = lib.types.bool;
+                default = cfg.ignoreMissing;
+                description = "Skip NixOS build-time existence assertions for this entry (e.g. for units managed by Home Manager or extraFiles).";
+              };
             };
           }
         )
@@ -130,6 +188,32 @@ in
   };
 
   config = lib.mkMerge [
+    (lib.mkIf (checkedUserUnits != { }) {
+      assertions = lib.concatLists (
+        lib.mapAttrsToList (
+          name: u:
+          let
+            userExists = config.users.users ? ${u.user};
+            userLinger = config.users.users.${u.user}.linger or false;
+          in
+          [
+            {
+              assertion = userExists;
+              message = "boot.blessBoot.requiredUserUnits.${name}: user '${u.user}' does not exist in users.users (set ignoreMissing = true to bypass).";
+            }
+            {
+              assertion = !userExists || userLinger;
+              message = "boot.blessBoot.requiredUserUnits.${name}: user '${u.user}' must have linger = true (set ignoreMissing = true to bypass).";
+            }
+            {
+              assertion = builtins.elem u.unit (knownUserUnitsFor u.user);
+              message = "boot.blessBoot.requiredUserUnits.${name}: unit '${u.unit}' not found in systemd.user.* or services.rootlessQuadlets.${u.user} (set ignoreMissing = true to bypass).";
+            }
+          ]
+        ) checkedUserUnits
+      );
+    })
+
     (lib.mkIf (cfg.requiredUnits != [ ]) {
       systemd.targets.boot-complete = {
         overrideStrategy = "asDropin";
@@ -191,6 +275,13 @@ in
                   echo "User unit ${u.unit} for ${u.user} failed" >&2
                   exit 1
                 fi
+                load_state="$(${systemctl} --user --machine=${machineArg} show -p LoadState --value ${unitArg} 2>/dev/null || true)"
+                case "$load_state" in
+                  not-found|error|bad-setting|masked)
+                    echo "User unit ${u.unit} for ${u.user} has LoadState=$load_state" >&2
+                    exit 1
+                    ;;
+                esac
                 ${pkgs.coreutils}/bin/sleep 1
               done
             '';

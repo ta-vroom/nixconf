@@ -17,6 +17,29 @@ let
       ];
     };
 
+  evalQuadletWith =
+    extraModule:
+    lib.nixosSystem {
+      inherit system;
+      modules = [
+        ../modules/bless-boot.nix
+        ../modules/rootless-quadlet.nix
+        {
+          options.sops.secrets = lib.mkOption {
+            type = lib.types.attrsOf lib.types.anything;
+            default = { };
+          };
+        }
+        extraModule
+      ];
+    };
+
+  blessBootFailures =
+    sys:
+    builtins.filter (
+      a: !a.assertion && lib.hasPrefix "boot.blessBoot." a.message
+    ) sys.config.assertions;
+
   defaultSys = evalWith { };
 
   configuredSys = evalWith {
@@ -27,6 +50,8 @@ let
       isSystemUser = true;
       linger = true;
     };
+
+    systemd.user.services.demo-app = { };
 
     boot.blessBoot = {
       requiredUnits = [ "sshd.service" ];
@@ -53,6 +78,60 @@ let
         };
       };
     };
+  };
+
+  missingUnitSys = evalWith {
+    users.groups.demo.gid = 2000;
+    users.users.demo = {
+      uid = 2000;
+      group = "demo";
+      isSystemUser = true;
+      linger = true;
+    };
+
+    boot.blessBoot.requiredUserUnits.demo.unit = "missing.service";
+  };
+
+  ignoredUnitSys = evalWith {
+    users.groups.demo.gid = 2000;
+    users.users.demo = {
+      uid = 2000;
+      group = "demo";
+      isSystemUser = true;
+      linger = true;
+    };
+
+    boot.blessBoot.requiredUserUnits.demo = {
+      unit = "missing.service";
+      ignoreMissing = true;
+    };
+  };
+
+  globalIgnoredSys = evalWith {
+    boot.blessBoot = {
+      ignoreMissing = true;
+      requiredUserUnits.demo.unit = "missing.service";
+    };
+  };
+
+  quadletOkSys = evalQuadletWith {
+    services.rootlessQuadlets.example-svc = {
+      uid = 2000;
+      validate = false;
+      containers.example = { };
+    };
+
+    boot.blessBoot.requiredUserUnits.example-svc.unit = "example.service";
+  };
+
+  quadletTypoSys = evalQuadletWith {
+    services.rootlessQuadlets.example-svc = {
+      uid = 2000;
+      validate = false;
+      containers.example = { };
+    };
+
+    boot.blessBoot.requiredUserUnits.example-svc.unit = "typo.service";
   };
 
   defaultTargets = defaultSys.config.systemd.targets;
@@ -112,6 +191,30 @@ let
       name = "user-check-disabled-omitted";
       ok = !(cfgServices ? bless-boot-user-check-disabled);
     }
+    {
+      name = "configured-assertions-pass";
+      ok = blessBootFailures configuredSys == [ ];
+    }
+    {
+      name = "missing-user-unit-fails-assertion";
+      ok = blessBootFailures missingUnitSys != [ ];
+    }
+    {
+      name = "missing-user-unit-ignored";
+      ok = blessBootFailures ignoredUnitSys == [ ];
+    }
+    {
+      name = "missing-user-unit-global-ignored";
+      ok = blessBootFailures globalIgnoredSys == [ ];
+    }
+    {
+      name = "quadlet-unit-recognized";
+      ok = blessBootFailures quadletOkSys == [ ];
+    }
+    {
+      name = "quadlet-unit-typo-fails-assertion";
+      ok = blessBootFailures quadletTypoSys != [ ];
+    }
   ];
 
   failedAssertions = map (a: a.name) (builtins.filter (a: !a.ok) assertions);
@@ -169,7 +272,21 @@ in
       failing = _: {
         imports = [ ../modules/bless-boot.nix ];
 
-        boot.blessBoot.checks.broken.script = "exit 1";
+        users.groups.demo.gid = 2000;
+        users.users.demo = {
+          uid = 2000;
+          group = "demo";
+          isSystemUser = true;
+          linger = true;
+        };
+
+        boot.blessBoot = {
+          checks.broken.script = "exit 1";
+          requiredUserUnits.demo = {
+            unit = "does-not-exist.service";
+            ignoreMissing = true;
+          };
+        };
       };
     };
 
@@ -187,6 +304,8 @@ in
       failing.fail("systemctl start boot-complete.target")
       failing.fail("systemctl is-active boot-complete.target")
       failing.succeed("systemctl is-failed bless-boot-check-broken.service")
+      failing.fail("systemctl start bless-boot-user-check-demo.service")
+      failing.succeed("systemctl is-failed bless-boot-user-check-demo.service")
     '';
   };
 }
