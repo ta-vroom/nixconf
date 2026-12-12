@@ -32,7 +32,7 @@
   # Automatically clean old generations and hardlink-optimise the Nix store.
   programs.nh = {
     enable = true;
-    flake = "/home/tristan/Projects/nixconf";
+    flake = "/home/tristan/nixos-config";
     clean = {
       enable = true;
       dates = "weekly";
@@ -116,6 +116,7 @@
 
     # 1. Enable stage-1 TPM2 and early-boot networking
     systemd.tpm2.enable = true;
+    systemd.services.clevis-luks-askpass.path = [ pkgs.tpm2-tools ];
     systemd.network = {
       enable = true;
       networks = {
