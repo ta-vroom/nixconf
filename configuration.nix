@@ -48,6 +48,48 @@
     tries = 3;
   };
 
+  boot.blessBoot.checks.network = {
+    description = "Verify LAN connectivity on 10.0.0.0/24";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    timeoutSec = 120;
+    rebootOnFailure = false;
+    path = [
+      pkgs.iputils
+      pkgs.fping
+      pkgs.gnugrep
+      pkgs.coreutils
+      pkgs.systemd
+    ];
+    script = ''
+      set -euo pipefail
+
+      deadline=$((SECONDS + 90))
+      while [ "$SECONDS" -lt "$deadline" ]; do
+        if ping -c 1 -W 2 10.0.0.1 >/dev/null 2>&1; then
+          echo "Gateway 10.0.0.1 is reachable."
+          exit 0
+        fi
+
+        peer="$(fping -a -r 0 -t 200 -g 10.0.0.0/24 2>/dev/null | grep -Ev '^(10\.0\.0\.10|10\.0\.0\.11)$' | head -n 1 || true)"
+        if [ -n "$peer" ]; then
+          echo "Gateway 10.0.0.1 unreachable, but LAN peer $peer responded."
+          exit 0
+        fi
+
+        sleep 3
+      done
+
+      echo "No hosts reachable on 10.0.0.0/24 within 90s." >&2
+      boot_status="$(${pkgs.systemd}/lib/systemd/systemd-bless-boot status 2>/dev/null || true)"
+      if [ "$boot_status" = "indeterminate" ]; then
+        echo "Unblessed trial boot detected (status=indeterminate); triggering reboot." >&2
+        systemctl --no-block reboot
+      fi
+      exit 1
+    '';
+  };
+
   # Use the default LTS kernel (compatible with ZFS).
   boot.kernelPackages = pkgs.linuxPackages;
   # Enable ZFS support and maintenance services.
