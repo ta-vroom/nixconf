@@ -2,13 +2,19 @@
 
 let
   blessBootStatus = pkgs.writeShellScript "bless-boot-status" ''
-    if ! ${pkgs.systemd}/bin/systemctl is-active --quiet boot-complete.target; then
-      failed="$(${pkgs.systemd}/bin/systemctl --failed --plain --no-legend 'bless-boot-*' 'systemd-bless-boot.service' 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.coreutils}/bin/paste -sd ',' -)"
-      if [ -n "$failed" ]; then
-        printf 'UNBLESSED (failed: %s)\n' "$failed"
-      else
-        printf 'UNBLESSED (boot-complete.target inactive)\n'
+    bless_state="$(${pkgs.systemd}/lib/systemd/systemd-bless-boot status 2>/dev/null || true)"
+    failed="$(${pkgs.systemd}/bin/systemctl --failed --plain --no-legend 'bless-boot-*' 'systemd-bless-boot.service' 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.coreutils}/bin/paste -sd ',' -)"
+
+    if [ -n "$failed" ]; then
+      printf 'UNBLESSED (failed: %s)\n' "$failed"
+    elif [ "$bless_state" = "good" ] || [ "$bless_state" = "clean" ]; then
+      if ${pkgs.systemd}/bin/journalctl -b -1 -u 'bless-boot-*' -u systemd-bless-boot.service -p err --no-pager -q 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q .; then
+        printf 'Previous boot failed — run: journalctl -b -1 -u "bless-boot-*" -u systemd-bless-boot\n'
       fi
+    elif [ -n "$bless_state" ]; then
+      printf 'UNBLESSED (%s)\n' "$bless_state"
+    elif ! ${pkgs.systemd}/bin/systemctl is-active --quiet boot-complete.target; then
+      printf 'UNBLESSED (boot-complete.target inactive)\n'
     elif ${pkgs.systemd}/bin/journalctl -b -1 -u 'bless-boot-*' -u systemd-bless-boot.service -p err --no-pager -q 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q .; then
       printf 'Previous boot failed — run: journalctl -b -1 -u "bless-boot-*" -u systemd-bless-boot\n'
     fi

@@ -25,7 +25,10 @@
     "nix-command"
     "flakes"
   ];
-
+  environment.systemPackages = with pkgs; [
+    clevis
+    tpm2-tools
+  ];
   # Automatically clean old generations and hardlink-optimise the Nix store.
   programs.nh = {
     enable = true;
@@ -95,6 +98,72 @@
   # Enable ZFS support and maintenance services.
   boot.supportedFilesystems = [ "zfs" ];
   boot.zfs.forceImportRoot = false;
+
+  # Enable TPM2 support in userspace.
+  security.tpm2 = {
+    enable = true;
+    pkcs11.enable = true;
+    tctiEnvironment.enable = true;
+  };
+
+  boot.initrd = {
+    # Include TPM2 drivers and the Intel NIC driver (e1000e for lan0/lan1) in stage-1.
+    availableKernelModules = [
+      "tpm_tis"
+      "tpm_crb"
+      "e1000e"
+    ];
+
+    # 1. Enable systemd stage-1, TPM2, and early-boot networking
+    systemd.enable = true;
+    systemd.tpm2.enable = true;
+    systemd.network = {
+      enable = true;
+      networks = {
+        "10-lan0" = {
+          matchConfig.MACAddress = "3c:ec:ef:29:1f:68";
+          address = [ "10.0.0.10/24" ];
+          dns = [ "10.0.0.1" ];
+          routes = [
+            {
+              Gateway = "10.0.0.1";
+              Metric = 100;
+            }
+          ];
+          networkConfig.DHCP = "no";
+        };
+        "10-lan1" = {
+          matchConfig.MACAddress = "3c:ec:ef:29:1f:69";
+          address = [ "10.0.0.11/24" ];
+          dns = [ "10.0.0.1" ];
+          routes = [
+            {
+              Gateway = "10.0.0.1";
+              Metric = 200;
+            }
+          ];
+          networkConfig.DHCP = "no";
+        };
+      };
+      wait-online = {
+        enable = true;
+        anyInterface = true;
+      };
+    };
+
+    # 2. Enable Clevis askpass agent in initrd for Tang + TPM2
+    clevisLuksAskpass = {
+      enable = true;
+      useTang = true;
+    };
+
+    # 3. Merge with hardware-configuration.nix's "root" LUKS mapping
+    luks.devices."root" = {
+      device = "/dev/disk/by-uuid/93c49563-aa05-4d7b-bb96-509a45677b81";
+      allowDiscards = true; # Optional: if using SSD/NVMe
+    };
+  };
+
   services.zfs.autoScrub.enable = true;
   services.zfs.trim.enable = true;
   # boot.zfs.extraPools = [ "tank" ]; # Uncomment to auto-import additional pools at boot
@@ -111,6 +180,15 @@
     "zswap.compressor=zstd"
     "zswap.shrinker_enabled=1"
   ];
+
+  # Use the Supermicro BMC watchdog (petted by systemd) instead of intel_oc_wdt.
+  boot.kernelModules = [ "ipmi_watchdog" ];
+  boot.blacklistedKernelModules = [ "intel_oc_wdt" ];
+
+  systemd.settings.Manager = {
+    RuntimeWatchdogSec = "60s";
+    RebootWatchdogSec = "10min";
+  };
 
   networking.hostName = "nautilus"; # Define your hostname.
   networking.hostId = "5b62f278"; # Required by ZFS (derived from /etc/machine-id)
@@ -266,13 +344,21 @@
         ips="none"
       fi
 
-      if ! ${pkgs.systemd}/bin/systemctl is-active --quiet boot-complete.target || ${pkgs.systemd}/bin/systemctl is-failed --quiet systemd-bless-boot.service; then
-        failed="$(${pkgs.systemd}/bin/systemctl --failed --plain --no-legend 'bless-boot-*' 'systemd-bless-boot.service' 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.coreutils}/bin/paste -sd ',' -)"
-        if [ -n "$failed" ]; then
-          boot_status="UNBLESSED (failed: $failed)"
+      bless_state="$(${pkgs.systemd}/lib/systemd/systemd-bless-boot status 2>/dev/null || true)"
+      failed="$(${pkgs.systemd}/bin/systemctl --failed --plain --no-legend 'bless-boot-*' 'systemd-bless-boot.service' 2>/dev/null | ${pkgs.gawk}/bin/awk '{print $1}' | ${pkgs.coreutils}/bin/paste -sd ',' -)"
+
+      if [ -n "$failed" ]; then
+        boot_status="UNBLESSED (failed: $failed)"
+      elif [ "$bless_state" = "good" ] || [ "$bless_state" = "clean" ]; then
+        if ${pkgs.systemd}/bin/journalctl -b -1 -u 'bless-boot-*' -u systemd-bless-boot.service -p err --no-pager -q 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q .; then
+          boot_status="Blessed (previous boot failed)"
         else
-          boot_status="UNBLESSED (boot-complete.target inactive)"
+          boot_status="Blessed"
         fi
+      elif [ -n "$bless_state" ]; then
+        boot_status="UNBLESSED ($bless_state)"
+      elif ! ${pkgs.systemd}/bin/systemctl is-active --quiet boot-complete.target; then
+        boot_status="UNBLESSED (boot-complete.target inactive)"
       elif ${pkgs.systemd}/bin/journalctl -b -1 -u 'bless-boot-*' -u systemd-bless-boot.service -p err --no-pager -q 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q .; then
         boot_status="Blessed (previous boot failed)"
       else
