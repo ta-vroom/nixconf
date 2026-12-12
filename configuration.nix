@@ -96,10 +96,8 @@
       dns = [ "10.0.0.1" ];
       routes = [
         {
-          routeConfig = {
-            Gateway = "10.0.0.1";
-            Metric = 100;
-          };
+          Gateway = "10.0.0.1";
+          Metric = 100;
         }
       ];
       networkConfig = {
@@ -115,10 +113,8 @@
       dns = [ "10.0.0.1" ];
       routes = [
         {
-          routeConfig = {
-            Gateway = "10.0.0.1";
-            Metric = 200;
-          };
+          Gateway = "10.0.0.1";
+          Metric = 200;
         }
       ];
       networkConfig = {
