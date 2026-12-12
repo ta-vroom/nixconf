@@ -114,8 +114,7 @@
       "e1000e"
     ];
 
-    # 1. Enable systemd stage-1, TPM2, and early-boot networking
-    systemd.enable = true;
+    # 1. Enable stage-1 TPM2 and early-boot networking
     systemd.tpm2.enable = true;
     systemd.network = {
       enable = true;
